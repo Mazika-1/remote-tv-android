@@ -48,6 +48,23 @@ nights you watch**, or **off**. **Next season** sets the episode back to 1
 and adds 1 to the season. The day changes over at 4 AM. Every automatic
 change pops up a message with an **Undo** button.
 
+## On your watch (Wear OS)
+
+`Watch-Remote-vX.apk` in the same release is a remote for your watch. It talks to the TV
+itself over WiFi (the watch turns its WiFi on for it), so it works even if your phone is in
+another room. Your paired TVs and shows copy over from this phone app automatically whenever
+they change or the phone app opens.
+
+- **The app:** a round remote (arrows around OK, Back, Home, Play/Pause, Power); turn the
+  crown for volume. Your shows are listed: tap one and it plays the same way as on the phone
+  (turns the TV on, opens the app, follows the recorded steps, pauses at the start). Shows set
+  to "Cast from your phone" just open their app from the watch.
+- **The tile:** one or two shows (pick them in the watch app's Settings) that play with one
+  tap, and a Remote button for everything else.
+- **Installing:** on the watch, turn on Developer options and Wireless debugging, then
+  `adb install Watch-Remote-vX.apk` (on Hany's computer: double-click "Install watch remote"
+  in Documents\Remote TV).
+
 ## Troubleshooting
 
 - **"Couldn't reach the TV" when it's off:** turn on *Quick Start* on the
@@ -57,8 +74,18 @@ change pops up a message with an **Undo** button.
 - **Wrong app opens:** Settings → Streaming apps → Re-link, with the right
   app open on the TV.
 
+## Connection
+
+When the TV doesn't answer, the app finds out in a few seconds rather than ~20 (short
+connection wait, only the TV's known port, one quick retry), searches the WiFi in a couple of
+seconds if the TV moved, keeps the connection to the TV open between button presses, checks
+the TV again as soon as the phone is back on WiFi or the app is opened, and a button pressed
+while the TV seemed unreachable reconnects and then goes through instead of failing.
+
 ## Building
 
-GitHub Actions builds the APK and publishes a release on every push (see
+GitHub Actions builds both APKs and publishes a release on every push (see
 `.github/workflows/release.yml`). The release tag comes from `versionName`
-in `app/build.gradle`. To build locally, open the project in Android Studio.
+in `app/build.gradle`. Locally: `gradle :app:assembleDebug :wear:assembleRelease`
+(Gradle 9.4, Android SDK 37). Watch screenshots and a fake-TV test of Play:
+`gradle :wear:recordRoborazziDebug` (pictures in `wear/build/shots/`).

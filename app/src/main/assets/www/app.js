@@ -43,19 +43,20 @@
     return SERVICES.find(function (s) { return s.id === id; }) || { id: id, label: id, short: "•", color: "#6b7280", app: null };
   }
   function getLinked() { return getJSON("remotetv.appConfigs", {}); }
-  function setLinked(a) { setJSON("remotetv.appConfigs", a); }
+  function setLinked(a) { setJSON("remotetv.appConfigs", a); pushWatch(); }
   function appFor(serviceId) { return getLinked()[serviceId] || service(serviceId).app; }
 
   // =====================================================================
   // TVs (several can be paired; one is active)
   // =====================================================================
   function getTvs() { return getJSON("remotetv.tvs", []); }
-  function setTvs(l) { setJSON("remotetv.tvs", l); renderTvChip(); }
+  function setTvs(l) { setJSON("remotetv.tvs", l); renderTvChip(); pushWatch(); }
   function activeId() { return getJSON("remotetv.activeTv", null); }
   function setActive(id) {
     var changed = activeId() !== id;
     setJSON("remotetv.activeTv", id);
     renderTvChip();
+    pushWatch();
     if (!changed) return;
     // Everything on screen now refers to the newly selected TV.
     if (typeof ready !== "undefined") ready = null;
@@ -84,7 +85,41 @@
   // shows
   // =====================================================================
   function getShows() { return getJSON("remotetv.shows", []); }
-  function setShows(l) { setJSON("remotetv.shows", l); }
+  function setShows(l) { setJSON("remotetv.shows", l); pushWatch(); }
+
+  // ---------- the watch app ----------
+  // The watch talks to the TV itself (over WiFi), so it gets a copy of your paired TVs, your shows
+  // and how Play gets to each one. Sent whenever any of that changes, and when this app opens.
+  var watchTimer = null;
+  function pushWatch() {
+    clearTimeout(watchTimer);
+    watchTimer = setTimeout(function () {
+      try { if (window.VizioBridge && VizioBridge.syncWatch) VizioBridge.syncWatch(JSON.stringify(watchPayload())); } catch (e) {}
+    }, 700);
+  }
+  function watchPayload() {
+    return {
+      v: 1,
+      patient: !!getJSON("remotetv.patient", false),
+      active: (activeTv() || {}).id || null,
+      aliases: getJSON("remotetv.appAliases", {}),
+      tvs: getTvs().filter(function (t) { return t.paired && t.ip; }).map(function (t) {
+        return { id: t.id, name: tvLabel(t), ip: t.ip, port: t.port || 0, authToken: t.authToken || "" };
+      }),
+      shows: getShows().map(function (x) {
+        var svc = service(x.service), mode = showMode(x), useLink = mode === "steps" && x.link && x.linkWorks;
+        return {
+          id: x.id, name: x.name, service: svc.label, color: svc.color,
+          season: x.season || 1, episode: x.episode || 1,
+          mode: mode,   // cast | steps | open (the watch can't cast: it turns on the TV and opens the app)
+          steps: mode === "steps" && !useLink ? (x.steps || []).map(function (st) { return { key: st.key, wait: st.wait || 0 }; }) : [],
+          message: useLink ? linkMessage(x.link) : null,
+          pauseAtStart: x.pauseAtStart !== false,
+          app: appFor(x.service) || null
+        };
+      })
+    };
+  }
   function findShow(id) { return getShows().find(function (s) { return s.id === id; }); }
   function updateShow(id, fn) {
     var list = getShows(), s = list.find(function (x) { return x.id === id; });
@@ -196,7 +231,11 @@
     var tv = activeTv();
     // Remote buttons fail straight away while the TV is known to be unreachable,
     // instead of each press waiting ~20s and piling up behind the others.
-    if (opts.fast && tv && isOffline(tv)) return { ok: false, error: unreachableMessage(tv), failedFast: true };
+    if (opts.fast && tv && isOffline(tv)) {
+      // Don't just give up for 15 seconds: try to reconnect (once at a time), then send it.
+      var back = await reconnect();
+      if (!back.ok) return { ok: false, error: back.error || unreachableMessage(tv), failedFast: true };
+    }
     if (!opts.noVerify) {
       var v = await verifyActive();
       if (!v.ok) { markHealth(tv, false); return { ok: false, error: v.error, wrongTv: true }; }
@@ -204,6 +243,42 @@
     var res = await rawTvCall(method, path, body, opts);
     markHealth(tv, !!res.status);
     return res;
+  }
+
+  /**
+   * Fresh connection attempt to the selected TV, shared by everything that's waiting for one:
+   * forgets that it was unreachable, checks it again and, if it moved, finds it on the WiFi.
+   * A failed attempt is reused for 3 s so a burst of button presses doesn't start several.
+   */
+  var reconnecting = null, lastReconnect = { at: 0, ok: true };
+  function reconnect() {
+    var tv = activeTv();
+    if (!tv) return Promise.resolve({ ok: false, error: "Set up your TV first." });
+    if (reconnecting) return reconnecting;
+    if (!lastReconnect.ok && Date.now() - lastReconnect.at < 3000) return Promise.resolve(lastReconnect);
+    delete health[tv.id];
+    Object.keys(verifiedAt).forEach(function (k) { if (k.indexOf(tv.id + "@") === 0) delete verifiedAt[k]; });
+    delete lastSearchFail[tv.id];
+    reconnecting = verifyActive().then(function (r) {
+      reconnecting = null;
+      lastReconnect = { at: Date.now(), ok: !!r.ok, error: r.error };
+      markHealth(tv, !!r.ok);
+      return lastReconnect;
+    }, function () { reconnecting = null; return { ok: false }; });
+    return reconnecting;
+  }
+  /** Quietly make sure the TV is reachable (when the app opens, comes back, or WiFi returns), so the first tap is quick. */
+  var warmedAt = 0;
+  function warmUp(force) {
+    var tv = activeTv();
+    if (!tv || !tv.paired || playing || teach) return;
+    if (!force && Date.now() - warmedAt < 20000) return;
+    warmedAt = Date.now();
+    if (force) { delete health[tv.id]; delete lastSearchFail[tv.id]; }
+    rawTvCall("GET", "/state/device/power_mode", null, { timeout: 2500, noRetry: true }).then(function (res) {
+      markHealth(tv, !!res.status);
+      if (!res.status) reconnect();
+    });
   }
 
   var health = {}; // tvId -> { ok, at }
@@ -222,17 +297,17 @@
     opts = opts || {};
     var tv = opts.tv || activeTv();
     if (!tv || !tv.ip) return { ok: false, error: "No TV set up yet.", noTv: true };
-    var ports = tv.port ? [tv.port] : [];
-    PORTS.forEach(function (p) { if (ports.indexOf(p) < 0) ports.push(p); });
     var res;
-    // A TV on WiFi can be slow to answer the first request after sitting idle,
-    // so if we couldn't even connect, wait a moment and try again, more patiently.
+    // A TV that doesn't answer at all costs a few seconds, not 20: the connection attempt itself
+    // gives up after ~2 s (see VizioBridge), and only the TV's known port is tried. The other port
+    // is only tried when the TV refused this one (it changed ports after a firmware update) or no
+    // port is known yet.
     var tries = opts.noRetry ? 1 : 2;
     for (var attempt = 0; attempt < tries; attempt++) {
-      if (attempt) await delay(800);
-      var timeout = attempt ? Math.max(opts.timeout || 5000, 7000) : opts.timeout;
+      if (attempt) await delay(300);
+      var ports = tv.port ? [tv.port] : PORTS.slice();
       for (var i = 0; i < ports.length; i++) {
-        res = normalize(await rawRequest(tv.ip + ":" + ports[i], method, path, body, tv.authToken, timeout));
+        res = normalize(await rawRequest(tv.ip + ":" + ports[i], method, path, body, tv.authToken, opts.timeout));
         if (res.status) { // reached something
           if (ports[i] !== tv.port) {
             tv.port = ports[i];
@@ -240,9 +315,12 @@
           }
           return res;
         }
+        if (tv.port && i === ports.length - 1 && /refused/i.test(res.error || "")) {
+          PORTS.forEach(function (p) { if (ports.indexOf(p) < 0) ports.push(p); });
+        }
       }
       // Only retry when the request never got there (safe: it can't double-press a button).
-      if (!/connect|unreachable|refused|no route|timed out/i.test(res.error || "") || /read timed out/i.test(res.error || "")) break;
+      if (!/connect|unreachable|refused|no route|timed out|reset|closed|end of stream/i.test(res.error || "") || /read timed out/i.test(res.error || "")) break;
     }
     return res;
   }
@@ -286,7 +364,7 @@
 
   /** Who is at this address? {reached, ident, model, authBad} */
   async function probeTv(target) {
-    var res = await rawTvCall("GET", "/state/device/deviceinfo", null, { tv: target, timeout: 2500 });
+    var res = await rawTvCall("GET", "/state/device/deviceinfo", null, { tv: target, timeout: 2500, noRetry: !!target.quick });
     if (res.body) lastDeviceInfo[target.ip] = res.body;
     return { reached: !!res.status, ident: identFrom(res), model: modelFrom(res), authBad: isAuthErr(res), kind: kindFrom(res) };
   }
@@ -333,7 +411,7 @@
     var probe = await probeTv(tv);
     if (!probe.reached) {
       // Nothing at the saved address. The router may have given the TV a new one: look for it.
-      if (Date.now() - (lastSearchFail[tv.id] || 0) < 120000) return { ok: false, error: unreachableMessage(tv) };
+      if (Date.now() - (lastSearchFail[tv.id] || 0) < 20000) return { ok: false, error: unreachableMessage(tv) };
       var net = hasBridge() && VizioBridge.networkStatus ? phoneNetwork() : null;
       var sub = function (ip) { return String(ip || "").split(".").slice(0, 3).join("."); };
       if (net && (!net.wifi || (net.ip && sub(net.ip) !== sub(tv.ip)))) return { ok: false, error: unreachableMessage(tv) }; // searching can't help
@@ -348,12 +426,13 @@
     if (!tv.ident && probe.ident) updateTv(tv.id, function (t) { t.ident = probe.ident; if (!t.model && probe.model) t.model = probe.model; });
     return { ok: true, cache: true };
   }
-  function scanNetwork() {
+  function scanNetwork(quick) {
     return new Promise(function (resolve) {
       if (!hasBridge()) { resolve([]); return; }
       var id = uid();
       pending[id] = function (res) { resolve((res.ok && res.found) || []); };
-      VizioBridge.scanAsync(id);
+      // The quick scan only finds TVs (no names): enough to find a TV that changed address.
+      if (quick && VizioBridge.scanQuickAsync) VizioBridge.scanQuickAsync(id); else VizioBridge.scanAsync(id);
     });
   }
   /** The selected TV isn't at its saved address any more: find it by identity. */
@@ -361,7 +440,7 @@
     toast(reason === "unreachable"
       ? tvLabel(tv) + " isn't answering at its usual address. Looking for it on your WiFi…"
       : "A different TV is at " + tvLabel(tv) + "'s address. Nothing was sent. Looking for " + tvLabel(tv) + "…", { sticky: true });
-    var found = await scanNetwork();
+    var found = await scanNetwork(true);
     for (var i = 0; i < found.length; i++) {
       var f = found[i];
       if (f.ip === tv.ip && reason !== "unreachable") continue;
@@ -1506,7 +1585,7 @@
     pending[id] = function (res) {
       if (!res.ok) { if (manual) setUpdStatus(res.error, "bad"); return; }
       var rel; try { rel = JSON.parse(res.body); } catch (e) { rel = null; }
-      var asset = rel && (rel.assets || []).find(function (a) { return /\.apk$/i.test(a.name); });
+      var asset = rel && (rel.assets || []).find(function (a) { return /\.apk$/i.test(a.name) && !/watch/i.test(a.name); }); // not the watch app
       var ver = rel && String(rel.tag_name || "").replace(/^v/i, "");
       setJSON("remotetv.updateCheckedAt", Date.now());
       if (ver && asset && newerThan(ver, currentVersion())) {
@@ -1653,7 +1732,7 @@
     function result(html) { var r = $("#fixResult"); if (r) r.innerHTML = html; }
     on("fixCopy", copyDetails);
     function finishOk(msg) {
-      verifiedAt = {}; lastSearchFail = {};
+      verifiedAt = {}; lastSearchFail = {}; health = {}; lastReconnect = { at: 0, ok: true };
       result('<div class="fix-ok">' + icon("check") + '<span>' + esc(msg) + '</span></div>' +
         '<div class="sheet-actions"><button class="btn primary big block" id="fixDone">Done</button></div>');
       on("fixDone", closeSheet);
@@ -1695,8 +1774,8 @@
       : "A different device is at that address now");
 
     // 3. Search the WiFi for it.
-    var s3 = step("Searching your WiFi for " + name + " (about 10 seconds)");
-    var found = await scanNetwork();
+    var s3 = step("Searching your WiFi for " + name + " (a few seconds)");
+    var found = await scanNetwork(true);
     var match = null, others = [];
     for (var i = 0; i < found.length; i++) {
       var f = found[i], target = { ip: f.ip, port: f.port, authToken: t.authToken };
@@ -1809,7 +1888,7 @@
 
   var patient = $("#patientToggle");
   patient.checked = getJSON("remotetv.patient", false);
-  patient.addEventListener("change", function () { haptic(); setJSON("remotetv.patient", patient.checked); });
+  patient.addEventListener("change", function () { haptic(); setJSON("remotetv.patient", patient.checked); pushWatch(); });
 
   function renderSettings() {
     var tvs = getTvs(), cur = activeTv();
@@ -2076,8 +2155,10 @@
     if (current !== "watch") { showScreen("watch"); return true; }
     return false;
   };
-  window.onAppResume = function () { checkAutoAdvance(); checkForUpdate(false); };
-  document.addEventListener("visibilitychange", function () { if (!document.hidden) checkAutoAdvance(); });
+  window.onAppResume = function () { checkAutoAdvance(); checkForUpdate(false); warmUp(); };
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) { checkAutoAdvance(); warmUp(); } });
+  // The phone (re)joined WiFi: whatever failed before may work now, so check again right away.
+  window.onNetworkBack = function () { warmUp(true); };
 
   // =====================================================================
   // boot
@@ -2103,6 +2184,8 @@
   checkAutoAdvance();
   renderUpdateUi();
   setTimeout(function () { checkForUpdate(false); }, 1500);
+  setTimeout(function () { warmUp(); }, 400);
+  pushWatch();
   showScreen("watch");
   if (!getTvs().length && !getJSON("remotetv.onboarded", false)) openOnboarding("welcome");
 })();

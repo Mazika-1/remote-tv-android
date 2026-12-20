@@ -20,21 +20,28 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '9.4.1'
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Build the phone app (debug key) and the watch app (small release build, same key)
+        run: gradle :app:assembleDebug :wear:assembleRelease --no-daemon
 
       - name: Read version
         run: echo "VERSION=$(grep -oP 'versionName "\K[^"]+' app/build.gradle)" >> "$GITHUB_ENV"
 
-      - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk RemoteTV-v${{ env.VERSION }}.apk
+      - name: Read watch version
+        run: echo "WVERSION=$(grep -oP 'versionName = "\K[^"]+' wear/build.gradle.kts)" >> "$GITHUB_ENV"
+
+      - name: Rename APKs
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk RemoteTV-v${{ env.VERSION }}.apk
+          cp wear/build/outputs/apk/release/wear-release.apk Watch-Remote-v${{ env.WVERSION }}.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: RemoteTV-apk
-          path: RemoteTV-v${{ env.VERSION }}.apk
+          path: |
+            RemoteTV-v${{ env.VERSION }}.apk
+            Watch-Remote-v${{ env.WVERSION }}.apk
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
@@ -43,7 +50,9 @@ jobs:
           name: RemoteTV v${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
           make_latest: true
-          files: RemoteTV-v${{ env.VERSION }}.apk
+          files: |
+            RemoteTV-v${{ env.VERSION }}.apk
+            Watch-Remote-v${{ env.WVERSION }}.apk
           body: |
             Vizio one-button remote for Android.
             Download `RemoteTV-v${{ env.VERSION }}.apk` on your phone and tap it to install

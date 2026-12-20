@@ -1,18 +1,17 @@
 plugins {
     id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
 }
 
 android {
     namespace 'dev.mazzen.remote'
-    compileSdk 34
+    compileSdk 36
 
     defaultConfig {
         applicationId "dev.mazzen.remote"
         minSdk 26
         targetSdk 34
-        versionCode 20
-        versionName "2.9"
+        versionCode 21
+        versionName "3.0"
     }
 
     // Fixed debug key (committed on purpose) so every CI build is signed the
@@ -33,17 +32,12 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
-    }
-
-    kotlinOptions {
-        jvmTarget = '1.8'
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
 }
 
-// Intentionally no external dependencies beyond the Android SDK itself
-// (no AndroidX, no third-party libraries) -- this keeps the build to
-// just the Android Gradle Plugin + platform tools, which Android Studio
-// already has set up on this machine.
-dependencies {}
+// Only one library: Google's Wearable data layer, to hand your TVs and shows to the watch app.
+dependencies {
+    implementation 'com.google.android.gms:play-services-wearable:19.0.0'
+}

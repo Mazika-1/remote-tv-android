@@ -1,6 +1,8 @@
 pluginManagement {
     repositories {
         google()
+        // Google's copy of Maven Central (Maven Central itself sometimes says "too many requests")
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -9,9 +11,12 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        // Google's copy of Maven Central (Maven Central itself sometimes says "too many requests")
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
     }
 }
 
 rootProject.name = "RemoteTV"
-include ':app'
+include ':app'   // the phone app
+include ':wear'  // the watch app (talks to the TV itself; gets your TVs and shows from the phone app)

@@ -71,6 +71,32 @@ class VizioBridge(private val context: Context, private val webView: WebView) {
         })
         SSLContext.getInstance("TLS").apply { init(null, trustAll, SecureRandom()) }
     }
+    // One factory and one name check for every request, so Android keeps the TLS connection to the
+    // TV open between requests (a new handshake for every button press is what made presses slow).
+    private val socketFactory by lazy { sslContext.socketFactory }
+    private val anyName = javax.net.ssl.HostnameVerifier { _, _ -> true }
+
+    /**
+     * The WiFi network, kept up to date by Android (rather than looked up for every request, which
+     * also made each request start a new connection). When WiFi comes back, the page is told so it
+     * can check the TV again straight away instead of waiting for the next failure.
+     */
+    @Volatile private var wifi: Network? = null
+    init {
+        try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val req = android.net.NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET).build()
+            cm.registerNetworkCallback(req, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val was = wifi
+                    wifi = network
+                    if (was != network) main.post { webView.evaluateJavascript("window.onNetworkBack && window.onNetworkBack()", null) }
+                }
+                override fun onLost(network: Network) { if (wifi == network) wifi = null }
+            })
+        } catch (e: Exception) {}
+    }
 
     private fun deliver(cbId: String, json: String) {
         main.post {
@@ -107,13 +133,16 @@ class VizioBridge(private val context: Context, private val webView: WebView) {
                 // Explicit setter calls (not Kotlin property syntax) on purpose:
                 // "SSL" being all-caps in setSSLSocketFactory breaks Kotlin's
                 // getter/setter-to-property translation.
-                conn.setSSLSocketFactory(sslContext.socketFactory)
-                conn.setHostnameVerifier { _, _ -> true }
+                conn.setSSLSocketFactory(socketFactory)
+                conn.setHostnameVerifier(anyName)
             }
 
             val timeout = if (timeoutMs > 0) timeoutMs else 5000
             conn.requestMethod = method
-            conn.connectTimeout = timeout
+            // On your own WiFi a TV that's there answers a connection in well under a second, so
+            // waiting longer than ~2 s to connect only makes a missing TV slow to report. Reading the
+            // answer can take longer (the TV may be busy), so that keeps the full time.
+            conn.connectTimeout = minOf(timeout, 2200)
             conn.readTimeout = timeout
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("Accept", "application/json")
@@ -215,10 +244,39 @@ class VizioBridge(private val context: Context, private val webView: WebView) {
         }.start()
     }
 
+    /**
+     * Quick search for TVs that changed address: both ports at once on every address, short waits,
+     * no names (those take several more seconds and aren't needed to find a TV you already paired).
+     * Result: like scanAsync, without names.
+     */
+    @JavascriptInterface
+    fun scanQuickAsync(cbId: String) {
+        Thread {
+            val net = localNetwork()
+            if (net == null) {
+                deliver(cbId, JSONObject().put("ok", false).put("error", "Couldn't find this phone's WiFi address. Is WiFi on?").toString())
+                return@Thread
+            }
+            scanNet = wifiNetwork()
+            val open = Collections.synchronizedList(mutableListOf<Pair<String, Int>>())
+            val pool = Executors.newFixedThreadPool(128)
+            for (ip in net.second) for (port in intArrayOf(7345, 9000)) pool.execute { if (portOpen(ip, port, 700)) open.add(ip to port) }
+            pool.shutdown()
+            pool.awaitTermination(20, TimeUnit.SECONDS)
+            val arr = JSONArray()
+            synchronized(open) { open.sortedBy { if (it.second == 7345) 0 else 1 }.distinctBy { it.first }.sortedBy { ipNum(it.first) } }.forEach { (ip, port) ->
+                var kind = "tv"
+                deviceInfo("$ip:$port")?.let { kind = it.third }
+                arr.put(JSONObject().put("ip", ip).put("port", port).put("name", "").put("model", "").put("kind", kind))
+            }
+            deliver(cbId, JSONObject().put("ok", true).put("subnet", net.first).put("found", arr).toString())
+        }.start()
+    }
+
     /** The WiFi (or wired) network, which is the only one that can reach a TV. */
     @Volatile private var scanNet: Network? = null
 
-    private fun wifiNetwork(): Network? = try {
+    private fun wifiNetwork(): Network? = wifi ?: try {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         @Suppress("DEPRECATION")
         cm.allNetworks.firstOrNull { n ->
@@ -497,6 +555,22 @@ class VizioBridge(private val context: Context, private val webView: WebView) {
                 deliver(cbId, JSONObject().put("ok", false).put("error", e.message ?: "download failed").toString())
             }
         }.start()
+    }
+
+    /**
+     * Gives the watch app a copy of your paired TVs and shows (it talks to the TV itself over WiFi).
+     * Uses the Wearable data layer, which delivers it whenever the watch is connected.
+     */
+    @JavascriptInterface
+    fun syncWatch(json: String) {
+        try {
+            val req = com.google.android.gms.wearable.PutDataMapRequest.create("/remote/config").apply {
+                dataMap.putString("json", json)
+            }.asPutDataRequest().setUrgent()
+            com.google.android.gms.wearable.Wearable.getDataClient(context).putDataItem(req)
+        } catch (e: Throwable) {
+            // no watch / no Google Play services: nothing to do
+        }
     }
 
     /** Set from the page's Settings switch; read by MainActivity on volume key presses. */
