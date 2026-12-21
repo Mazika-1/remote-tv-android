@@ -85,7 +85,8 @@ class WatchTest {
         Store.init(ctx)
         ctx.getSharedPreferences("remote", Context.MODE_PRIVATE).edit().clear().commit()
         Store.save(ctx, sampleConfig(server.address.port))
-        Store.setTileShows(ctx, listOf("s1", "s2"))
+        Store.setTileCount(ctx, 1)
+        Store.setTileShows(ctx, listOf("s1"))
     }
     @After fun stop() { server.stop(0) }
 
@@ -186,6 +187,17 @@ class WatchTest {
         rule.waitForIdle()
         rule.onRoot().captureRoboImage("build/shots/$name.png")
     }
-    @Test fun tileTwo() = drawTile("t1-tile-two-shows")
-    @Test fun tileOne() { Store.setTileShows(ctx, listOf("s2")); drawTile("t2-tile-one-show") }
+    @Test fun tileOne() = drawTile("t1-tile-one-show")
+    @Test fun tileTwo() { Store.setTileCount(ctx, 2); Store.setTileShows(ctx, listOf("s1", "s2")); drawTile("t2-tile-two-shows") }
+
+    // Mute tapped on the tile: goes to the TV without opening the app
+    @Test fun tileMute() {
+        on = true
+        var note: String? = null; var done = false
+        Thread { note = kotlinx.coroutines.runBlocking { TileKeys.send(ctx, "mute_toggle") }; done = true }.start()
+        runUntil(10_000) { done }
+        println("TILE NOTE: $note  LOG: $log")
+        assertEquals(listOf("key:mute_toggle"), log)
+        assertEquals("Mute sent", note)
+    }
 }

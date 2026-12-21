@@ -59,8 +59,9 @@ they change or the phone app opens.
   crown for volume. Your shows are listed: tap one and it plays the same way as on the phone
   (turns the TV on, opens the app, follows the recorded steps, pauses at the start). Shows set
   to "Cast from your phone" just open their app from the watch.
-- **The tile:** one or two shows (pick them in the watch app's Settings) that play with one
-  tap, and a Remote button for everything else.
+- **The tile:** your show (pick it in the watch app's Settings; "Shows on tile: 2" for two)
+  that plays with one tap, Mute and OK buttons that work right from the tile, and a Remote
+  button for everything else. Stop during Play opens the remote.
 - **Installing:** on the watch, turn on Developer options and Wireless debugging, then
   `adb install Watch-Remote-vX.apk` (on Hany's computer: double-click "Install watch remote"
   in Documents\Remote TV).

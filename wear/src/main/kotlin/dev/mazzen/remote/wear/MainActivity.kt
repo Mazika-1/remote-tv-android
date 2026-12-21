@@ -337,7 +337,8 @@ fun PlayingScreen(onRemote: () -> Unit, onDone: () -> Unit) {
         scrollState = state,
         edgeButton = {
             when {
-                st.running -> EdgeButton(onClick = { Player.stop() }, buttonSize = EdgeButtonSize.Medium, colors = ButtonDefaults.filledTonalButtonColors()) { Text("Stop") }
+                // Stop: go straight to the remote to finish by hand
+                st.running -> EdgeButton(onClick = { Player.stop(); onRemote() }, buttonSize = EdgeButtonSize.Medium, colors = ButtonDefaults.filledTonalButtonColors()) { Text("Stop") }
                 st.failed && st.show != null -> EdgeButton(onClick = { Player.play(ctx, st.show!!) }, buttonSize = EdgeButtonSize.Medium) { Text("Try again") }
                 else -> EdgeButton(onClick = onRemote, buttonSize = EdgeButtonSize.Medium) { Text("Remote") }
             }
@@ -371,12 +372,18 @@ fun SettingsScreen() {
     val ctx = LocalContext.current
     val c by Store.config.collectAsStateWithLifecycle()
     val picked by Store.tileShows.collectAsStateWithLifecycle()
+    val count by Store.tileCount.collectAsStateWithLifecycle()
     val state = rememberTransformingLazyColumnState()
     val scope = rememberCoroutineScope()
     val onTile = Store.tileShowList(c).map { it.id }
     ScreenScaffold(scrollState = state) { pad ->
         TransformingLazyColumn(state = state, contentPadding = pad) {
-            item(key = "h1") { ListHeader { Text("Tile shows (up to 2)") } }
+            item(key = "count") {
+                Button(onClick = { Store.setTileCount(ctx, if (count == 1) 2 else 1) }, modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.filledTonalButtonColors(),
+                    label = { Text("Shows on tile: $count") }, secondaryLabel = { Text("Tap for ${if (count == 1) 2 else 1}") })
+            }
+            item(key = "h1") { ListHeader { Text(if (count == 1) "Tile show" else "Tile shows (pick 2)") } }
             if (c.shows.isEmpty()) item(key = "none") {
                 Text("Add shows in the phone app.", style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
             }
@@ -385,7 +392,7 @@ fun SettingsScreen() {
                 Button(
                     onClick = {
                         val now = (picked ?: onTile).toMutableList()
-                        if (on) now.remove(s.id) else { now.add(s.id); while (now.size > 2) now.removeAt(0) }
+                        if (on) now.remove(s.id) else { now.add(s.id); while (now.size > count) now.removeAt(0) }
                         Store.setTileShows(ctx, now)
                     },
                     modifier = Modifier.fillMaxWidth(),

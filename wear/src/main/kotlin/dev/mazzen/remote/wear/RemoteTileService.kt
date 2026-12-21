@@ -2,7 +2,13 @@ package dev.mazzen.remote.wear
 
 import android.content.Context
 import androidx.wear.protolayout.ActionBuilders
+import androidx.wear.protolayout.DimensionBuilders.dp
 import androidx.wear.protolayout.DimensionBuilders.expand
+import androidx.wear.protolayout.DimensionBuilders.weight
+import androidx.wear.protolayout.material3.buttonGroup
+import androidx.wear.protolayout.modifiers.loadAction
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.wear.protolayout.LayoutElementBuilders
 import androidx.wear.protolayout.LayoutElementBuilders.LayoutElement
 import androidx.wear.protolayout.ResourceBuilders
@@ -39,9 +45,9 @@ import kotlinx.coroutines.guava.future
 import kotlin.time.Duration.Companion.hours
 
 /**
- * The tile: one or two shows you pick (Settings > Tile shows) that play with one tap (the watch turns
- * the TV on, opens the app and goes to the episode), and a Remote button at the bottom for the full
- * remote, your other shows and settings.
+ * The tile: the show you pick (Settings; 2 shows if you set "Shows on tile: 2") that plays with one tap
+ * (the watch turns the TV on, opens the app and goes to the episode), Mute and OK buttons that work
+ * right from the tile, and a Remote button at the bottom for the full remote, other shows and settings.
  */
 class RemoteTileService : TileService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -50,19 +56,41 @@ class RemoteTileService : TileService() {
     override fun onTileRequest(requestParams: RequestBuilders.TileRequest): ListenableFuture<Tile> = scope.future {
         val ctx = this@RemoteTileService
         Store.init(ctx)
+        // Mute or OK tapped on the tile: send it to the TV right here (no app), then say how it went
+        var note: String? = null
+        val clicked = requestParams.currentState.lastClickableId
+        if (clicked.startsWith("key:")) note = TileKeys.send(ctx, clicked.removePrefix("key:"))
         val m = createMaterialScope(ctx, requestParams.deviceConfiguration, true, ColorScheme(), requestParams.scope)
-        tile(TimelineBuilders.Timeline.fromLayoutElement(m.remoteLayout(ctx, Store.config.value)), 12.hours)
+        tile(TimelineBuilders.Timeline.fromLayoutElement(m.remoteLayout(ctx, Store.config.value, note)), 12.hours)
     }
 
     override fun onTileResourcesRequest(requestParams: RequestBuilders.ResourcesRequest): ListenableFuture<ResourceBuilders.Resources> =
         Futures.immediateFuture(ResourceBuilders.Resources.Builder().setVersion(requestParams.version).build())
 }
 
-fun MaterialScope.remoteLayout(ctx: Context, c: Config): LayoutElement {
+/** Mute and OK from the tile: sent from a scope that outlives the tile request, so a slow WiFi start still gets there */
+object TileKeys {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    suspend fun send(ctx: Context, key: String): String? {
+        val tv = Store.config.value.tv ?: return null
+        val job = scope.async { TvClient(ctx.applicationContext, tv).key(key) }
+        Net.letGo(ctx.applicationContext)   // keep WiFi a minute for the next tap, then let it go
+        val r = withTimeoutOrNull(3500) { job.await() } ?: return "Sending…"
+        val what = if (key == "mute_toggle") "Mute" else "OK"
+        return when {
+            r.ok -> "$what sent"
+            r.error == "wifi" -> "No WiFi on watch"
+            !r.reached -> "TV not answering"
+            else -> "Didn't work"
+        }
+    }
+}
+
+fun MaterialScope.remoteLayout(ctx: Context, c: Config, note: String? = null): LayoutElement {
     val openRemote = clickable(launch(ctx, "screen" to "remote"), "remote")
     val openApp = clickable(launch(ctx), "app")
     val shows = Store.tileShowList(c)
-    val title = c.tv?.name ?: "TV Remote"
+    val title = note ?: c.tv?.name ?: "TV Remote"
     return primaryLayout(
         titleSlot = { text(title.layoutString, maxLines = 1) },
         mainSlot = {
@@ -80,11 +108,21 @@ fun MaterialScope.remoteLayout(ctx: Context, c: Config): LayoutElement {
                     secondaryLabelContent = { text("Add shows in the phone app".layoutString, maxLines = 2) },
                 )
                 else -> {
+                    // the show(s), then Mute and OK underneath
                     val col = LayoutElementBuilders.Column.Builder().setWidth(expand()).setHeight(expand())
+                    val showCol = LayoutElementBuilders.Column.Builder().setWidth(expand()).setHeight(weight(1f))
                     shows.forEachIndexed { i, s ->
-                        if (i > 0) col.addContent(spacer(height = 4f.dp))
-                        col.addContent(showButton(ctx, s, shows.size))
+                        if (i > 0) showCol.addContent(spacer(height = 3f.dp))
+                        showCol.addContent(showButton(ctx, s, shows.size))
                     }
+                    col.addContent(showCol.build())
+                    col.addContent(spacer(height = 4f.dp))
+                    col.addContent(buttonGroup(width = expand(), height = dp(if (shows.size > 1) 34f else 40f), spacing = 4f) {
+                        buttonGroupItem { button(onClick = clickable(loadAction(), "key:mute_toggle"), width = expand(), height = expand(),
+                            colors = filledTonalButtonColors(), labelContent = { text("Mute".layoutString) }) }
+                        buttonGroupItem { button(onClick = clickable(loadAction(), "key:ok"), width = expand(), height = expand(),
+                            labelContent = { text("OK".layoutString) }) }
+                    })
                     col.build()
                 }
             }
@@ -104,8 +142,8 @@ private fun MaterialScope.showButton(ctx: Context, s: Show, count: Int): LayoutE
         width = expand(), height = expand(),
         colors = ButtonColors(bg, fg, fg, sub),
         iconContent = { icon(imageResource(androidImageResource(R.drawable.ic_play))) },
-        labelContent = { text(s.name.layoutString, maxLines = if (count == 1) 2 else 1) },
-        secondaryLabelContent = { text(s.service.layoutString, maxLines = 1) },
+        labelContent = { text(s.name.layoutString, maxLines = 1) },
+        secondaryLabelContent = if (count == 1) { { text(s.service.layoutString, maxLines = 1) } } else null,
     )
 }
 

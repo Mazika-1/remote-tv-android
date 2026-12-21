@@ -60,8 +60,11 @@ object Store {
     private val _config = MutableStateFlow(Config())
     val config: StateFlow<Config> get() = _config
     private val _tileShows = MutableStateFlow<List<String>?>(null)
-    /** the shows on the tile (null = the first two) */
+    /** the shows on the tile (null = the first ones) */
     val tileShows: StateFlow<List<String>?> get() = _tileShows
+    private val _tileCount = MutableStateFlow(1)
+    /** how many shows the tile has room for (Settings: 1, the default, or 2) */
+    val tileCount: StateFlow<Int> get() = _tileCount
     private var app: Context? = null
 
     fun init(ctx: Context) {
@@ -70,6 +73,7 @@ object Store {
         prefs = ctx.applicationContext.getSharedPreferences("remote", Context.MODE_PRIVATE)
         _config.value = parse(prefs.getString("config", null), prefs.getLong("received", 0))
         _tileShows.value = prefs.getString("tileShows", null)?.split(",")?.filter { it.isNotEmpty() }
+        _tileCount.value = prefs.getInt("tileCount", 1).coerceIn(1, 2)
     }
 
     /** a new copy from the phone */
@@ -96,10 +100,17 @@ object Store {
         refreshTile(ctx)
     }
 
-    /** the shows the tile shows: the ones picked in Settings, or the first two */
+    fun setTileCount(ctx: Context, n: Int) {
+        prefs.edit().putInt("tileCount", n).apply()
+        _tileCount.value = n
+        refreshTile(ctx)
+    }
+
+    /** the shows the tile shows: the ones picked in Settings (newest picks win), or the first ones */
     fun tileShowList(c: Config = config.value): List<Show> {
+        val n = tileCount.value
         val picked = tileShows.value
-        return if (picked == null) c.shows.take(2) else picked.mapNotNull { id -> c.shows.firstOrNull { it.id == id } }.take(2)
+        return if (picked == null) c.shows.take(n) else picked.mapNotNull { id -> c.shows.firstOrNull { it.id == id } }.takeLast(n)
     }
 
     /** ask the phone's last copy again (the data layer keeps it), e.g. on first start */
