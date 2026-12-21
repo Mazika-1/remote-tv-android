@@ -233,7 +233,7 @@ class Presser(private val ctx: android.content.Context, private val scope: kotli
 }
 
 /**
- * The remote: arrows around OK, Back and Home at the top, Play/Pause and Power at the bottom.
+ * The remote: arrows around OK, Back and Home at the top, Mute and Power at the bottom.
  * Turn the crown (or the bezel) to change the volume.
  */
 @Composable
@@ -243,7 +243,6 @@ fun RemoteScreen() {
     val p = remember { Presser(ctx, scope) }
     val buzz = rememberBuzz()
     val c by Store.config.collectAsStateWithLifecycle()
-    var playing by remember { mutableStateOf(true) }
     var vol by remember { mutableStateOf<String?>(null) }
     var crown by remember { mutableFloatStateOf(0f) }
     val focus = remember { FocusRequester() }
@@ -275,8 +274,9 @@ fun RemoteScreen() {
             val k = 58.dp
             IconButton(onClick = { press("back") }, modifier = corner.offset(x = -k, y = -k)) { Icon(painterResource(R.drawable.ic_back), "Back") }
             IconButton(onClick = { press("home") }, modifier = corner.offset(x = k, y = -k)) { Icon(painterResource(R.drawable.ic_home), "Home") }
-            IconButton(onClick = { press(if (playing) "pause" else "play"); playing = !playing }, modifier = corner.offset(x = -k, y = k)) {
-                Icon(painterResource(R.drawable.ic_play_pause), if (playing) "Pause" else "Play")
+            // mute (OK already plays and pauses in most apps; Play and Pause are on "Volume & more")
+            IconButton(onClick = { press("mute_toggle") }, modifier = corner.offset(x = -k, y = k)) {
+                Icon(painterResource(R.drawable.ic_mute), "Mute")
             }
             IconButton(onClick = { press("pow_toggle") }, modifier = corner.offset(x = k, y = k),
                 colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
