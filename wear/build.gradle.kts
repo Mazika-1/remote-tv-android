@@ -15,8 +15,8 @@ android {
         applicationId = "dev.mazzen.remote"
         minSdk = 30
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
     }
     // the phone app's fixed debug key (committed on purpose, see app/build.gradle)
     signingConfigs {
@@ -64,6 +64,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.wear.tiles:tiles:1.6.2")
     implementation("androidx.wear.protolayout:protolayout-material3:1.4.2")
+    implementation("androidx.wear.watchface:watchface-complications-data-source-ktx:1.3.0")   // "Phone" on the watch face
     implementation("com.google.android.gms:play-services-wearable:19.0.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.11.0")

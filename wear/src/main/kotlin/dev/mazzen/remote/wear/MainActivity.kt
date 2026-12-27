@@ -84,8 +84,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handle(intent) }
-    override fun onStart() { super.onStart(); Net.hold(this) }      // WiFi on while the remote is open
-    override fun onStop() { super.onStop(); Net.letGo(this) }
+    override fun onStart() { super.onStart(); Net.hold(this); AlertActivity.appVisible = true }      // WiFi on while the remote is open
+    override fun onStop() { super.onStop(); Net.letGo(this); AlertActivity.appVisible = false }
 
     private fun handle(i: Intent?) {
         i ?: return
@@ -444,7 +444,19 @@ fun AlertScreen() {
     val v by PhoneAlert.version.collectAsStateWithLifecycle()
     val state = rememberTransformingLazyColumnState()
     var canMessage by remember { mutableStateOf(androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) }
-    val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { canMessage = it }
+    var canBt by remember { mutableStateOf(PhoneAlert.canBluetooth(ctx)) }
+    var canPop by remember { mutableStateOf(PhoneAlert.canPopUp(ctx)) }
+    val askAll = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        canBt = PhoneAlert.canBluetooth(ctx)
+        canMessage = r[android.Manifest.permission.POST_NOTIFICATIONS] ?: canMessage
+    }
+    val ask: (String) -> Unit = { askAll.launch(arrayOf(it)) }
+    val wanted = buildList {
+        if (android.os.Build.VERSION.SDK_INT >= 31 && !canBt) add(android.Manifest.permission.BLUETOOTH_CONNECT)
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !canMessage) add(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+    LaunchedEffect(Unit) { if (wanted.isNotEmpty() && PhoneAlert.get(ctx, "on") == "1") askAll.launch(wanted.toTypedArray()) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { canPop = PhoneAlert.canPopUp(ctx); canBt = PhoneAlert.canBluetooth(ctx); onPauseOrDispose { } }
     var phone by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) }
     var checked by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -464,7 +476,7 @@ fun AlertScreen() {
                     p == null -> "Couldn't check right now"
                     p.first -> "Your phone is connected"
                     p.second -> "Phone reachable over WiFi only"
-                    else -> "Phone not connected. If it's next to you, update Remote on the phone (3.1) and open it once."
+                    else -> "Phone not connected right now"
                 }
                 Text(text, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
                     color = if (p?.first == true) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -479,7 +491,7 @@ fun AlertScreen() {
                         val now = PhoneAlert.next(ctx, c)
                         if (c.key == "pattern" || c.key == "strength" || c.key == "repeat")
                             PhoneAlert.buzz(ctx, PhoneAlert.get(ctx, "pattern"), PhoneAlert.get(ctx, "repeat").toInt())
-                        if (c.key == "on" && now == "1" && !canMessage && android.os.Build.VERSION.SDK_INT >= 33) ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        if (c.key == "on" && now == "1" && wanted.isNotEmpty()) askAll.launch(wanted.toTypedArray())
                     },
                     modifier = Modifier.fillMaxWidth(),
                     colors = if (c.key == "on" && on) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
@@ -492,10 +504,27 @@ fun AlertScreen() {
                     modifier = Modifier.fillMaxWidth(), icon = { Icon(painterResource(R.drawable.ic_play), null) },
                     label = { Text("Try the buzz") })
             }
+            if (on && !canBt) item(key = "permBt") {
+                Button(onClick = { ask(android.Manifest.permission.BLUETOOTH_CONNECT) }, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Allow Nearby devices") },
+                    secondaryLabel = { Text("Needed to notice the phone leaving") })
+            }
             if (on && !canMessage && android.os.Build.VERSION.SDK_INT >= 33) item(key = "perm") {
-                Button(onClick = { ask.launch(android.Manifest.permission.POST_NOTIFICATIONS) }, modifier = Modifier.fillMaxWidth(),
+                Button(onClick = { ask(android.Manifest.permission.POST_NOTIFICATIONS) }, modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.filledTonalButtonColors(), label = { Text("Allow the message") },
                     secondaryLabel = { Text("The buzz works either way") })
+            }
+            if (on && canMessage && !canPop && PhoneAlert.get(ctx, "message") == "popup") item(key = "permPop") {
+                Button(onClick = {
+                    try { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, android.net.Uri.parse("package:" + ctx.packageName))) }
+                    catch (e: Exception) { try { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + ctx.packageName))) } catch (e2: Exception) {} }
+                }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.filledTonalButtonColors(),
+                    label = { Text("Allow the pop-up") }, secondaryLabel = { Text("Lets it fill the screen") })
+            }
+            if (on) item(key = "face") {
+                Text("Tip: add \"Phone\" to your watch face (touch and hold the face, Edit, then a spot). It shows when your phone left.",
+                    style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp))
             }
             if (on) item(key = "quiet") {
                 @Suppress("UNUSED_EXPRESSION") v

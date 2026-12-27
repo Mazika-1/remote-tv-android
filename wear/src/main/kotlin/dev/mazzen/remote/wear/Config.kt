@@ -171,6 +171,7 @@ object Store {
 class ConfigListener : WearableListenerService() {
     override fun onCapabilityChanged(info: com.google.android.gms.wearable.CapabilityInfo) {
         if (info.name != PhoneAlert.CAPABILITY) return
+        PhoneAlert.log(this, "Phone app " + when { info.nodes.any { it.isNearby } -> "nearby"; info.nodes.isNotEmpty() -> "over WiFi only"; else -> "gone" })
         PhoneAlert.changed(this, info.nodes.any { it.isNearby }, info.nodes.isNotEmpty(), recheck = { PhoneAlert.ask(this) })
     }
 

@@ -53,7 +53,7 @@ object PhoneAlert {
         Choice("repeat", "Repeat the buzz", listOf("1" to "Once", "2" to "Twice", "3" to "3 times"), "2"),
         Choice("wait", "Wait first", listOf("0" to "Right away", "5" to "5 seconds", "15" to "15 seconds", "30" to "30 seconds"), "5"),
         Choice("away", "Phone counts as gone when", listOf("near" to "Not nearby (Bluetooth)", "all" to "Not connected at all"), "near"),
-        Choice("message", "Message on screen", listOf("1" to "On", "0" to "Off"), "1"),
+        Choice("message", "Message", listOf("popup" to "Pop-up screen", "1" to "Notification only", "0" to "Off"), "popup"),
         Choice("remind", "Remind me", listOf("0" to "Off", "5" to "Every 5 min", "15" to "Every 15 min", "30" to "Every 30 min"), "0"),
         Choice("remindMax", "Reminders", listOf("3" to "Up to 3", "6" to "Up to 6", "99" to "Until it's back"), "3"),
         Choice("back", "When it's back", listOf("soft" to "Soft buzz", "msg" to "Soft buzz + message", "0" to "Nothing"), "soft"),
@@ -77,6 +77,12 @@ object PhoneAlert {
     private val _version = MutableStateFlow(0)
     val version: StateFlow<Int> get() = _version
     private fun bump() { _version.value++ }
+    private fun refreshFace(ctx: Context) {
+        try {
+            androidx.wear.watchface.complications.datasource.ComplicationDataSourceUpdateRequester.create(
+                ctx, android.content.ComponentName(ctx, PhoneComplicationService::class.java)).requestUpdateAll()
+        } catch (e: Throwable) {}
+    }
 
     // ---------------------------------------------------------------- the phone came or went
     /**
@@ -84,6 +90,7 @@ object PhoneAlert {
      * where things stand). [nearby] = connected over Bluetooth; [reachable] = connected some way
      * (Bluetooth, or WiFi/internet). [recheck] asks again after waiting (null = couldn't tell).
      */
+    @Synchronized
     fun changed(ctx: Context, nearby: Boolean, reachable: Boolean, alert: Boolean = true, recheck: (() -> Pair<Boolean, Boolean>?)? = null) {
         val p = prefs(ctx)
         val strict = get(ctx, "away") == "near"
@@ -105,21 +112,26 @@ object PhoneAlert {
             p.edit().putBoolean("connected", false).putLong("lostAt", now).putInt("reminded", 0).apply()
             log(ctx, "Phone disconnected")
             if (on(ctx) && !quiet(ctx)) {
+                // the message first, then the buzz a moment later: a message arriving on the watch
+                // stops a buzz that's already going (that's why only the "back" buzz was felt before)
+                if (get(ctx, "message") != "0") { notify(ctx, "Phone disconnected", "Since " + time(now) + ". Did you leave it behind?", popup = get(ctx, "message") == "popup"); Thread.sleep(900) }
                 buzz(ctx, get(ctx, "pattern"), get(ctx, "repeat").toInt())
-                if (get(ctx, "message") == "1") notify(ctx, "Phone disconnected", "Since " + time(now) + ". Did you leave it behind?")
             }
             scheduleReminder(ctx)
+            refreshFace(ctx)
         } else {
             val lost = p.getLong("lostAt", 0)
             p.edit().putBoolean("connected", true).apply()
+            AlertActivity.close()
             cancelReminder(ctx)
             clear(ctx)
             log(ctx, "Phone back" + if (lost > 0) " after " + span(System.currentTimeMillis() - lost) else "")
             val back = get(ctx, "back")
             if (on(ctx) && back != "0" && !quiet(ctx)) {
+                if (back == "msg" && get(ctx, "message") != "0") { notify(ctx, "Phone is back", "Connected again at " + time(System.currentTimeMillis())); Thread.sleep(900) }
                 buzzSoft(ctx)
-                if (back == "msg" && get(ctx, "message") == "1") notify(ctx, "Phone is back", "Connected again at " + time(System.currentTimeMillis()))
             }
+            refreshFace(ctx)
         }
         bump()
     }
@@ -131,21 +143,45 @@ object PhoneAlert {
         val n = p.getInt("reminded", 0) + 1
         p.edit().putInt("reminded", n).apply()
         if (on(ctx) && !quiet(ctx)) {
+            if (get(ctx, "message") != "0") { notify(ctx, "Phone still disconnected", "Since " + time(p.getLong("lostAt", 0)), popup = get(ctx, "message") == "popup"); Thread.sleep(900) }
             buzz(ctx, get(ctx, "pattern"), 1)
-            if (get(ctx, "message") == "1") notify(ctx, "Phone still disconnected", "Since " + time(p.getLong("lostAt", 0)))
         }
         log(ctx, "Reminder $n")
         if (n < get(ctx, "remindMax").toInt()) scheduleReminder(ctx)
     }
 
     private fun on(ctx: Context) = get(ctx, "on") == "1"
+
+    // ---------------------------------------------------------------- Bluetooth links to the phone
+    /** a device the watch is paired with that's a phone (or unlabeled, as the phone's LE link can be) */
+    fun isPhone(ctx: Context, d: android.bluetooth.BluetoothDevice): Boolean = try {
+        val major = d.bluetoothClass?.majorDeviceClass
+        major == android.bluetooth.BluetoothClass.Device.Major.PHONE ||
+            ((major == null || major == android.bluetooth.BluetoothClass.Device.Major.UNCATEGORIZED) && d.bondState == android.bluetooth.BluetoothDevice.BOND_BONDED)
+    } catch (e: SecurityException) { false }
+    /** remember one link going up or down; true if any link to the phone is still up */
+    private val linkLock = Any()
+    fun link(ctx: Context, id: String, up: Boolean): Boolean = synchronized(linkLock) {
+        val p = prefs(ctx)
+        val set = (p.getStringSet("links", emptySet()) ?: emptySet()).toMutableSet()
+        if (up) set.add(id) else set.remove(id)
+        p.edit().putStringSet("links", set).commit()
+        set.isNotEmpty()
+    }
+    fun linkUp(ctx: Context) = !(prefs(ctx).getStringSet("links", emptySet()).isNullOrEmpty())
+    fun canBluetooth(ctx: Context) = android.os.Build.VERSION.SDK_INT < 31 ||
+        androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    fun canPopUp(ctx: Context) = android.os.Build.VERSION.SDK_INT < 34 || ctx.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
     fun connected(ctx: Context): Boolean? = prefs(ctx).let { if (it.contains("connected")) it.getBoolean("connected", true) else null }
     fun lostAt(ctx: Context) = prefs(ctx).getLong("lostAt", 0)
 
-    /** ask the watch's connection right now: (nearby, reachable), or null if it can't tell */
+    /**
+     * ask the watch's own connection to the phone right now: (nearby over Bluetooth, connected at all),
+     * or null if it can't tell. Works with any phone (the watch's companion connection), no app needed.
+     */
     fun ask(ctx: Context): Pair<Boolean, Boolean>? = try {
-        val info = Tasks.await(Wearable.getCapabilityClient(ctx).getCapability(CAPABILITY, CapabilityClient.FILTER_REACHABLE), 10, TimeUnit.SECONDS)
-        info.nodes.any { it.isNearby } to info.nodes.isNotEmpty()
+        val nodes = Tasks.await(Wearable.getNodeClient(ctx).connectedNodes, 10, TimeUnit.SECONDS)
+        nodes.any { it.isNearby } to nodes.isNotEmpty()
     } catch (e: Exception) { null }
 
     /** why it's staying quiet right now, or null */
@@ -195,11 +231,14 @@ object PhoneAlert {
     private fun buzzSoft(ctx: Context) = vibrate(ctx, VibrationEffect.createWaveform(longArrayOf(0, 60, 120, 60), intArrayOf(0, 90, 0, 90), -1))
     private fun vibrate(ctx: Context, e: VibrationEffect) {
         val v: Vibrator = ctx.getSystemService(VibratorManager::class.java)?.defaultVibrator ?: return
-        v.vibrate(e)
+        // As an alarm: the watch ignores ordinary vibrations from apps that aren't on screen, which is
+        // exactly when this buzzes. (Quiet times are handled by the settings above instead.)
+        if (android.os.Build.VERSION.SDK_INT >= 33) v.vibrate(e, android.os.VibrationAttributes.createForUsage(android.os.VibrationAttributes.USAGE_ALARM))
+        else @Suppress("DEPRECATION") v.vibrate(e, android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).build())
     }
 
     // ---------------------------------------------------------------- message
-    private fun notify(ctx: Context, title: String, text: String) {
+    private fun notify(ctx: Context, title: String, text: String, popup: Boolean = false) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(NotificationChannel(CHANNEL, "Phone alert", NotificationManager.IMPORTANCE_HIGH).apply {
@@ -213,8 +252,15 @@ object PhoneAlert {
             .setSmallIcon(R.drawable.ic_phone_off).setContentTitle(title).setContentText(text)
             .setCategory(NotificationCompat.CATEGORY_REMINDER).setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(false).setSilent(true)
-            .build()
-        try { nm.notify(NOTE_ID, n) } catch (e: SecurityException) { /* messages not allowed: the buzz still happens */ }
+        if (popup) {
+            // the pop-up: a full screen that turns the screen on and stays until you tap OK
+            val full = PendingIntent.getActivity(ctx, 2, Intent(ctx, AlertActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            n.setFullScreenIntent(full, true).setCategory(NotificationCompat.CATEGORY_ALARM)
+            // if the app is open already, show it right away too
+            try { if (AlertActivity.appVisible) ctx.startActivity(Intent(ctx, AlertActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) {}
+        }
+        try { nm.notify(NOTE_ID, n.build()) } catch (e: SecurityException) { /* messages not allowed: the buzz still happens */ }
     }
     private fun clear(ctx: Context) = ctx.getSystemService(NotificationManager::class.java).cancel(NOTE_ID)
 
@@ -247,6 +293,39 @@ object PhoneAlert {
     fun span(ms: Long): String {
         val m = ms / 60000
         return when { m < 1 -> "${ms / 1000} s"; m < 60 -> "$m min"; else -> "${m / 60} h ${m % 60} min" }
+    }
+}
+
+/**
+ * The watch's Bluetooth link to the phone went down or came up. This is the quickest, surest sign
+ * (it doesn't need anything from the phone, and it's the system telling us, so no battery is used
+ * waiting). A phone can have two links (Bluetooth classic and Bluetooth LE); it counts as gone only
+ * when neither is up.
+ */
+class BtReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val dev: android.bluetooth.BluetoothDevice = (if (android.os.Build.VERSION.SDK_INT >= 33)
+            intent.getParcelableExtra(android.bluetooth.BluetoothDevice.EXTRA_DEVICE, android.bluetooth.BluetoothDevice::class.java)
+            else @Suppress("DEPRECATION") intent.getParcelableExtra(android.bluetooth.BluetoothDevice.EXTRA_DEVICE)) ?: return
+        if (!PhoneAlert.isPhone(ctx, dev)) return
+        val up = intent.action == android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED
+        val link = dev.address + "/" + intent.getIntExtra("android.bluetooth.device.extra.TRANSPORT", -1)
+        val anyUp = PhoneAlert.link(ctx, link, up)
+        PhoneAlert.log(ctx, "Bluetooth link ${if (up) "up" else "down"}")
+        val r = goAsync()
+        Thread {
+            try {
+                if (up) PhoneAlert.changed(ctx, nearby = true, reachable = true)
+                else {
+                    // A phone can have more than one link; give the watch a moment, then ask its own
+                    // connection whether the phone is really gone (the wait setting adds to this).
+                    Thread.sleep(3000)
+                    val now = PhoneAlert.ask(ctx) ?: (anyUp to anyUp)
+                    PhoneAlert.changed(ctx, nearby = now.first, reachable = now.second,
+                        recheck = { PhoneAlert.ask(ctx) ?: PhoneAlert.linkUp(ctx).let { it to it } })
+                }
+            } finally { r.finish() }
+        }.start()
     }
 }
 

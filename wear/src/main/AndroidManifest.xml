@@ -10,6 +10,10 @@
     <!-- Phone alert: its own buzz, and a message when the phone disconnects -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Phone alert: hear when the Bluetooth link to the phone goes down or up -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-feature android:name="android.hardware.type.watch" />
 
     <application
@@ -46,6 +50,39 @@
         </service>
 
         <receiver android:name=".ReminderReceiver" android:exported="false" />
+
+        <!-- Phone alert: the Bluetooth link to the phone went down or came up -->
+        <receiver android:name=".BtReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+                <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Phone alert pop-up: turns the screen on, stays until OK -->
+        <activity
+            android:name=".AlertActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:showWhenLocked="true"
+            android:taskAffinity="dev.mazzen.remote.alert"
+            android:theme="@android:style/Theme.DeviceDefault"
+            android:turnScreenOn="true" />
+
+        <!-- "Phone" on the watch face: shows when the phone disconnected -->
+        <service
+            android:name=".PhoneComplicationService"
+            android:exported="true"
+            android:icon="@drawable/ic_phone"
+            android:label="Phone"
+            android:permission="com.google.android.wearable.permission.BIND_COMPLICATION_PROVIDER">
+            <intent-filter>
+                <action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST" />
+            </intent-filter>
+            <meta-data android:name="android.support.wearable.complications.SUPPORTED_TYPES" android:value="SHORT_TEXT" />
+            <meta-data android:name="android.support.wearable.complications.UPDATE_PERIOD_SECONDS" android:value="0" />
+        </service>
 
         <!-- The tile: one-tap shows and a button to open the full remote -->
         <service

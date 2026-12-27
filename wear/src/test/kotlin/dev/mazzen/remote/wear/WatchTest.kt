@@ -267,4 +267,15 @@ class WatchTest {
         freshAlert()
         round { AlertScreen() }; shot("w7-phone-alert")
     }
+
+    @Test fun alertPopup() {
+        freshAlert()
+        PhoneAlert.changed(ctx, nearby = false, reachable = false)
+        round { AlertPopup(onOk = {}) }; shot("w8-popup")
+    }
+    @Test fun alertNotificationHasPopUp() {
+        freshAlert()
+        PhoneAlert.changed(ctx, nearby = false, reachable = false)
+        assertTrue("full-screen pop-up attached", notes().single().fullScreenIntent != null)
+    }
 }
