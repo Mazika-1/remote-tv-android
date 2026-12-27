@@ -69,11 +69,10 @@ object Player {
     private suspend fun run(ctx: Context, t: TvClient, tv: Tv, show: Show, c: Config) {
         val app = show.app ?: return fail(show, "Pick ${show.service}'s app in the phone app first.")
         status(show, "Connecting to ${tv.name}…")
-        if (!Net.testDirect && Net.wifi(ctx) == null) return fail(show, "The watch couldn't get on WiFi. Check Settings > Connectivity > Wi-Fi on the watch.")
 
         // 1. turned on?
         var (power, on) = t.powerOn(4000)
-        if (!power.reached) return fail(show, "${tv.name} didn't answer. Is it on WiFi? If it's off, turn on Quick Start on the TV (Menu > System > Power Mode).")
+        if (!power.reached) return fail(show, "${tv.name} didn't answer, even through the phone. Is it plugged in? If it's off, turn on Quick Start on the TV (Menu > System > Power Mode).")
         if (power.authBad) return fail(show, "${tv.name} doesn't recognise this remote any more. Pair it again in the phone app.")
         val wasOff = on == false
         if (wasOff) {

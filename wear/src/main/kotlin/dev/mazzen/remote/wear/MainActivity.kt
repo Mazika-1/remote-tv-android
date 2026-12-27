@@ -223,8 +223,8 @@ class Presser(private val ctx: android.content.Context, private val scope: kotli
             slow.cancel(); connecting = false
             problem = when {
                 r.ok -> null
-                r.error == "wifi" -> "Watch isn't on WiFi"
-                !r.reached -> "${tv.name} isn't answering"
+                r.error == "wifi" -> "Can't reach the TV (no WiFi or phone). Tap to try again"
+                !r.reached -> "${tv.name} isn't answering. Is it plugged in?"
                 r.authBad -> "Pair the TV again in the phone app"
                 else -> null
             }
@@ -233,6 +233,7 @@ class Presser(private val ctx: android.content.Context, private val scope: kotli
     /** wake the connection when the remote opens, so the first press is quick */
     fun warm() {
         val tv = Store.config.value.tv ?: return
+        scope.launch { Relay.warm(ctx) }
         scope.launch {
             connecting = true
             val (r, _) = TvClient(ctx, tv).powerOn(3000)

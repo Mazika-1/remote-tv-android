@@ -141,7 +141,7 @@ class WatchTest {
         runUntil { Player.state.value.done }
         println("STATE: ${Player.state.value}")
         assertTrue(Player.state.value.failed)
-        assertTrue(Player.state.value.text.contains("didn't answer"))
+        assertTrue(Player.state.value.text, Player.state.value.text.contains("didn't answer"))
     }
 
     // ---- pictures

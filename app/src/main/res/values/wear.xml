@@ -3,5 +3,6 @@
     <!-- Lets the watch app know this phone is connected (Phone alert buzzes on the watch when it isn't). -->
     <string-array name="android_wear_capabilities" translatable="false">
         <item>remote_phone</item>
+        <item>remote_relay</item>
     </string-array>
 </resources>

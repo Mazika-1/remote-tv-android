@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.tasks.await
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStreamWriter
@@ -65,6 +66,10 @@ object Net {
         return withTimeoutOrNull(waitMs) { w.await() }
     }
 
+    /** the WiFi network if it's up right now (and ask for it to come on, for next time) */
+    fun now(ctx: Context): Network? { hold(ctx); return wifi }
+    fun sameAs(n: Network) = wifi == n
+
     /** keep WiFi on (the app is open, or Play is running) */
     fun hold(ctx: Context) {
         releaseJob?.cancel(); releaseJob = null
@@ -85,11 +90,11 @@ object Net {
         }
     }
 
-    /** done for now: let WiFi go a minute later (unless used again before then) */
+    /** done for now: let WiFi go 3 minutes later (unless used again before then), so the next tap is quick */
     fun letGo(ctx: Context) {
         releaseJob?.cancel()
         releaseJob = scope.launch {
-            delay(60_000)
+            delay(180_000)
             synchronized(lock) {
                 val cb = callback ?: return@launch
                 try { ctx.applicationContext.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) } catch (e: Exception) {}
@@ -123,32 +128,78 @@ class TvClient(private val ctx: Context, private val tv: Tv) {
         private val order = Mutex()
         // the port that worked last, per TV
         private val ports = mutableMapOf<String, Int>()
+        @Volatile private var lastFail = 0L
+
+        /** read a TV answer: Vizio says HTTP 200 even for errors, the real result is in STATUS.RESULT */
+        fun parse(status: Int, text: String): Reply {
+            val json = try { JSONObject(text) } catch (e: Exception) { null }
+            val result = json?.optJSONObject("STATUS")?.optString("RESULT")
+            val ok = status in 200..299 && (result.isNullOrEmpty() || result.equals("SUCCESS", true))
+            return Reply(true, ok, json, if (ok) null else (result ?: "HTTP $status").lowercase().replace('_', ' '))
+        }
     }
 
+    /** the TV's address: the one from the phone, or where the watch found it after it moved */
+    private val ip get() = Store.ipFor(tv)
+
+    /**
+     * One request to the TV, by whichever way works, quickest first:
+     *  1. straight over WiFi, if the watch is on WiFi right now;
+     *  2. through the phone over Bluetooth (the phone app passes it on over its WiFi) - usually the
+     *     quickest when the phone is nearby, since the watch's WiFi takes seconds to turn on;
+     *  3. straight over WiFi once the watch's WiFi has come on;
+     *  4. if the TV still doesn't answer, search the WiFi for it (its address may have changed).
+     * Only after all of that does it report a problem.
+     */
     suspend fun call(method: String, path: String, body: JSONObject? = null, timeoutMs: Int = 4000): Reply = order.withLock {
-        val net = if (Net.testDirect) null else (Net.wifi(ctx) ?: return@withLock Reply(false, false, null, "wifi"))
-        val pk = "${tv.id}|${tv.ip}|${tv.port}"
+        if (Net.testDirect) return@withLock direct(null, method, path, body, timeoutMs)
+        val recentFail = System.currentTimeMillis() - lastFail < 8000   // presses queued behind a failure: one quick try each
+        var last: Reply? = null
+        Net.now(ctx)?.let { net ->
+            last = direct(net, method, path, body, timeoutMs)
+            if (last!!.reached) return@withLock ok(last!!)
+        }
+        val viaPhone = Relay.call(ctx, tv, ip, ports[pk] ?: tv.port.takeIf { it > 0 } ?: 7345, method, path, body, timeoutMs)
+        if (viaPhone != null && viaPhone.reached) return@withLock ok(viaPhone)
+        if (recentFail) return@withLock fail(last ?: viaPhone ?: Reply(false, false, null, "unreachable"))
+        val net = Net.wifi(ctx, 10_000)
+        if (net != null) {
+            if (last == null || !Net.sameAs(net)) {
+                last = direct(net, method, path, body, timeoutMs)
+                if (last!!.reached) return@withLock ok(last!!)
+            }
+            if (Finder.find(ctx, net, tv) != null) {
+                last = direct(net, method, path, body, timeoutMs)
+                if (last!!.reached) return@withLock ok(last!!)
+            }
+        }
+        fail(last ?: viaPhone ?: Reply(false, false, null, if (net == null) "wifi" else "unreachable"))
+    }
+    private fun ok(r: Reply): Reply { lastFail = 0; return r }
+    private fun fail(r: Reply): Reply { lastFail = System.currentTimeMillis(); return r }
+    private val pk get() = "${tv.id}|$ip|${tv.port}"
+
+    /** straight to the TV over [net]: the port it used last (the other one only if refused), one quick retry */
+    private suspend fun direct(net: Network?, method: String, path: String, body: JSONObject?, timeoutMs: Int): Reply {
         val known = ports[pk] ?: tv.port.takeIf { it > 0 }
         val tryPorts = if (known != null) listOf(known) + listOf(7345, 9000).filter { it != known } else listOf(7345, 9000)
         var last = Reply(false, false, null, "unreachable")
         for ((i, port) in tryPorts.withIndex()) {
             last = withContext(Dispatchers.IO) { once(net, port, method, path, body, timeoutMs) }
-            if (last.reached) { ports[pk] = port; return@withLock last }
-            // only try the other port if the TV refused this one (a firmware update can change it)
+            if (last.reached) { ports[pk] = port; return last }
             if (known != null && i == 0 && last.error?.contains("refused", true) != true) break
         }
-        // one quick retry when it never got there (safe: it can't double-press)
         if (!last.reached) {
             delay(300)
             val port = ports[pk] ?: tryPorts.first()
             last = withContext(Dispatchers.IO) { once(net, port, method, path, body, timeoutMs) }
             if (last.reached) ports[pk] = port
         }
-        last
+        return last
     }
 
     private fun once(net: Network?, port: Int, method: String, path: String, body: JSONObject?, timeoutMs: Int): Reply = try {
-        val conn = (if (net == null) URL("http://${tv.ip}:$port$path").openConnection() else net.openConnection(URL("https://${tv.ip}:$port$path"))) as HttpURLConnection
+        val conn = (if (net == null) URL("http://$ip:$port$path").openConnection() else net.openConnection(URL("https://$ip:$port$path"))) as HttpURLConnection
         if (conn is HttpsURLConnection) { conn.setSSLSocketFactory(factory); conn.setHostnameVerifier(anyName) }
         conn.requestMethod = method
         conn.connectTimeout = minOf(timeoutMs, 2500)
@@ -161,13 +212,13 @@ class TvClient(private val ctx: Context, private val tv: Tv) {
         }
         val status = conn.responseCode
         val text = (if (status in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
-        val json = try { JSONObject(text) } catch (e: Exception) { null }
-        val result = json?.optJSONObject("STATUS")?.optString("RESULT")
-        val ok = status in 200..299 && (result.isNullOrEmpty() || result.equals("SUCCESS", true))
-        Reply(true, ok, json, if (ok) null else (result ?: "HTTP $status").lowercase().replace('_', ' '))
+        parse(status, text)
     } catch (e: Exception) {
         Reply(false, false, null, (e.javaClass.simpleName + " " + (e.message ?: "")).trim())
     }
+
+    /** is this our TV (answers with our pairing code)? used by Finder */
+    fun probe(net: Network, port: Int): Reply = once(net, port, "GET", "/state/device/deviceinfo", null, 2000)
 
     suspend fun key(name: String): Reply {
         val (set, code) = Keys.CODES[name] ?: return Reply(false, false, null, "unknown key")
@@ -193,6 +244,100 @@ class TvClient(private val ctx: Context, private val tv: Tv) {
     suspend fun launch(app: AppRef): Reply {
         val value = JSONObject().put("APP_ID", app.appId).put("NAME_SPACE", app.nameSpace).put("MESSAGE", app.message ?: JSONObject.NULL)
         return call("PUT", "/app/launch", JSONObject().put("VALUE", value), timeoutMs = 6000)
+    }
+}
+
+/**
+ * The backup route: hand a request to the phone over Bluetooth (the Remote phone app 3.2+ sends it to
+ * the TV over its WiFi and hands back the answer). Used when the watch isn't on WiFi yet.
+ */
+object Relay {
+    private val waiting = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
+    @Volatile private var phone: String? = null
+    @Volatile private var checkedAt = 0L
+    @Volatile private var listening = false
+
+    private suspend fun phoneNode(ctx: Context): String? {
+        if (System.currentTimeMillis() - checkedAt < 30_000) return phone
+        phone = try {
+            val info = com.google.android.gms.wearable.Wearable.getCapabilityClient(ctx)
+                .getCapability("remote_relay", com.google.android.gms.wearable.CapabilityClient.FILTER_REACHABLE).await()
+            (info.nodes.firstOrNull { it.isNearby } ?: info.nodes.firstOrNull())?.id
+        } catch (e: Exception) { null }
+        checkedAt = System.currentTimeMillis()
+        return phone
+    }
+
+    /** look up the phone ahead of time (the remote screen does this when it opens) */
+    suspend fun warm(ctx: Context) { listen(ctx); phoneNode(ctx) }
+
+    private fun listen(ctx: Context) {
+        if (listening) return
+        listening = true
+        try { com.google.android.gms.wearable.Wearable.getMessageClient(ctx.applicationContext).addListener { e -> if (e.path == "/remote/tv-reply") reply(e.data) } }
+        catch (e: Exception) { listening = false }
+    }
+
+    /** the phone's answer arrived */
+    fun reply(data: ByteArray) {
+        val o = try { JSONObject(String(data, Charsets.UTF_8)) } catch (e: Exception) { return }
+        waiting.remove(o.optString("id"))?.complete(o)
+    }
+
+    suspend fun call(ctx: Context, tv: Tv, ip: String, port: Int, method: String, path: String, body: JSONObject?, timeoutMs: Int): Reply? {
+        listen(ctx)
+        val node = phoneNode(ctx) ?: return null
+        val id = java.util.UUID.randomUUID().toString()
+        val d = CompletableDeferred<JSONObject>()
+        waiting[id] = d
+        val req = JSONObject().put("id", id).put("ip", ip).put("port", port).put("token", tv.authToken)
+            .put("method", method).put("path", path).put("body", body?.toString() ?: "").put("timeout", timeoutMs)
+        val sent = try {
+            com.google.android.gms.wearable.Wearable.getMessageClient(ctx).sendMessage(node, "/remote/tv", req.toString().toByteArray(Charsets.UTF_8)).await(); true
+        } catch (e: Exception) { false }
+        val o = if (sent) withTimeoutOrNull(timeoutMs + 3000L) { d.await() } else null
+        waiting.remove(id)
+        if (o == null) { checkedAt = 0; return null }   // no answer: look the phone up again next time
+        if (!o.optBoolean("reached")) return Reply(false, false, null, o.optString("error", "unreachable"))
+        return TvClient.parse(o.optInt("status"), o.optString("body"))
+    }
+}
+
+/**
+ * Finds the TV on the WiFi when it doesn't answer at its address (TVs get a new address now and then):
+ * looks for the TV's port on every address nearby, then asks each one with this remote's pairing code,
+ * so only your TV answers. Takes a couple of seconds; done at most once a minute.
+ */
+object Finder {
+    @Volatile private var lastTry = 0L
+    suspend fun find(ctx: Context, net: Network, tv: Tv): String? = withContext(Dispatchers.IO) {
+        if (System.currentTimeMillis() - lastTry < 60_000) return@withContext null
+        lastTry = System.currentTimeMillis()
+        val cm = ctx.getSystemService(ConnectivityManager::class.java)
+        val mine = cm.getLinkProperties(net)?.linkAddresses?.map { it.address }?.filterIsInstance<java.net.Inet4Address>()?.firstOrNull()
+            ?: return@withContext null
+        val b = mine.address
+        val prefix = "${b[0].toInt() and 255}.${b[1].toInt() and 255}.${b[2].toInt() and 255}."
+        val hits = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Int>>())
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(48)
+        for (h in 1..254) for (port in intArrayOf(7345, 9000)) pool.execute {
+            val host = prefix + h
+            if (host == mine.hostAddress) return@execute
+            try {
+                val sock = java.net.Socket()
+                net.bindSocket(sock)
+                sock.use { it.connect(java.net.InetSocketAddress(host, port), 400) }
+                hits.add(host to port)
+            } catch (e: Exception) {}
+        }
+        pool.shutdown()
+        pool.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS)
+        for ((host, port) in hits.toList()) {
+            val probe = TvClient(ctx, tv.copy(ip = host, port = port))
+            val r = probe.probe(net, port)
+            if (r.reached && r.ok) { Store.moveTv(ctx, tv.id, host, port); return@withContext host }
+        }
+        null
     }
 }
 

@@ -30,5 +30,13 @@
         </activity>
 
         <receiver android:name=".InstallReceiver" android:exported="false" />
+
+        <!-- The watch app's backup route to the TV: button presses over Bluetooth, sent on over WiFi -->
+        <service android:name=".WatchRelay" android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data android:scheme="wear" android:host="*" android:path="/remote/tv" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

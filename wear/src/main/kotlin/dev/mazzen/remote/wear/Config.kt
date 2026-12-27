@@ -88,6 +88,15 @@ object Store {
         refreshTile(ctx)
     }
 
+    /** the TV's address: where the watch last found it, or the phone's */
+    fun ipFor(tv: Tv): String = if (::prefs.isInitialized) prefs.getString("ip:" + tv.id + ":" + tv.ip, null) ?: tv.ip else tv.ip
+    /** the watch found the TV at a new address (kept until the phone sends a new copy) */
+    fun moveTv(ctx: Context, id: String, ip: String, port: Int) {
+        init(ctx)
+        val tv = config.value.tvs.firstOrNull { it.id == id } ?: return
+        prefs.edit().putString("ip:$id:${tv.ip}", ip).apply()
+    }
+
     fun pickTv(ctx: Context, id: String) {
         prefs.edit().putString("tv", id).apply()
         _config.value = _config.value.copy(active = id)
@@ -182,5 +191,9 @@ class ConfigListener : WearableListenerService() {
             val json = DataMapItem.fromDataItem(item).dataMap.getString("json") ?: continue
             Store.save(this, json)
         }
+    }
+
+    override fun onMessageReceived(event: com.google.android.gms.wearable.MessageEvent) {
+        if (event.path == "/remote/tv-reply") Relay.reply(event.data)
     }
 }

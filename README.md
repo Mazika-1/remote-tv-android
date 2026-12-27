@@ -55,6 +55,10 @@ itself over WiFi (the watch turns its WiFi on for it), so it works even if your 
 another room. Your paired TVs and shows copy over from this phone app automatically whenever
 they change or the phone app opens.
 
+- **Reaching the TV:** each press goes the quickest way that works: straight over WiFi if
+  the watch is on WiFi, otherwise through the phone over Bluetooth (phone app 3.2+ passes it on
+  to the TV), then over the watch's WiFi once it's on; if the TV still doesn't answer, the
+  watch searches the WiFi for it (its address may have changed). Only then does it show a problem.
 - **The app:** a round remote (arrows around OK, Back, Home, Mute, Power); turn the
   crown for volume. Your shows are listed: tap one and it plays the same way as on the phone
   (turns the TV on, opens the app, follows the recorded steps, pauses at the start). Shows set
