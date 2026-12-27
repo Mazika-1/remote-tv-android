@@ -76,7 +76,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.init(this)
-        handle(intent)
+        // Only a fresh tap counts. When the watch brings the app back (after it was closed in the
+        // background, or from the recent apps), Android hands back the ORIGINAL tile tap, which used
+        // to start that show again on its own.
+        if (savedInstanceState == null) handle(intent)
         setContent { RemoteApp() }
         lifecycleScope.launch { Store.fetch(this@MainActivity) }
         // Phone alert: learn whether the phone is connected right now (no buzz for this)
@@ -89,6 +92,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handle(i: Intent?) {
         i ?: return
+        if (i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         i.getStringExtra("play")?.let { request.value = "play" to it; i.removeExtra("play"); return }
         i.getStringExtra("screen")?.let { request.value = "screen" to it; i.removeExtra("screen") }
     }
@@ -421,6 +425,11 @@ fun SettingsScreen() {
                         colors = if (on) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
                         icon = { Icon(painterResource(R.drawable.ic_tv), null) }, label = { Text(t.name, maxLines = 1) })
                 }
+            }
+            item(key = "last") {
+                val last = ctx.getSharedPreferences("remote", android.content.Context.MODE_PRIVATE).getString("lastPlay", null)
+                if (last != null) Text("Last Play from the watch: $last", style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(8.dp))
             }
             item(key = "h3") { ListHeader { Text("From your phone") } }
             item(key = "when") {

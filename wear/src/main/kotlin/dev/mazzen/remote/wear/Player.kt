@@ -35,6 +35,9 @@ object Player {
 
     fun play(ctx: Context, show: Show) {
         if (_state.value.running) return
+        // remembered so Settings can show what started last, and when
+        ctx.getSharedPreferences("remote", Context.MODE_PRIVATE).edit()
+            .putString("lastPlay", show.name + " at " + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date())).apply()
         val c = Store.config.value
         val tv = c.tv ?: run { _state.value = PlayState(show, text = "Open Remote on your phone once to copy your TV here.", done = true, failed = true); return }
         job = scope.launch {
