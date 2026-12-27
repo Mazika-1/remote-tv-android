@@ -15,8 +15,8 @@ android {
         applicationId = "dev.mazzen.remote"
         minSdk = 30
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
     }
     // the phone app's fixed debug key (committed on purpose, see app/build.gradle)
     signingConfigs {

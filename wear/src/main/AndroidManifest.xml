@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Phone alert: its own buzz, and a message when the phone disconnects -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.type.watch" />
 
     <application
@@ -35,7 +38,14 @@
                 <action android:name="com.google.android.gms.wearable.DATA_CHANGED" />
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/remote" />
             </intent-filter>
+            <!-- Phone alert: the phone app came or went (the watch wakes the app only then) -->
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.CAPABILITY_CHANGED" />
+                <data android:scheme="wear" android:host="*" android:path="/remote_phone" />
+            </intent-filter>
         </service>
+
+        <receiver android:name=".ReminderReceiver" android:exported="false" />
 
         <!-- The tile: one-tap shows and a button to open the full remote -->
         <service

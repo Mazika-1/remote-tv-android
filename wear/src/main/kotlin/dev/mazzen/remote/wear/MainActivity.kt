@@ -79,6 +79,8 @@ class MainActivity : ComponentActivity() {
         handle(intent)
         setContent { RemoteApp() }
         lifecycleScope.launch { Store.fetch(this@MainActivity) }
+        // Phone alert: learn whether the phone is connected right now (no buzz for this)
+        Thread { PhoneAlert.ask(this)?.let { PhoneAlert.changed(this, it.first, it.second, alert = false) } }.start()
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handle(intent) }
@@ -105,6 +107,7 @@ data object RemoteKey : Key
 data object MoreKey : Key
 data object PlayingKey : Key
 data object SettingsKey : Key
+data object AlertKey : Key
 
 @Composable
 fun RemoteApp() {
@@ -119,7 +122,7 @@ fun RemoteApp() {
                     val show = Store.config.value.shows.firstOrNull { it.id == r.second }
                     if (show != null) { Player.play(ctx, show); back.clear(); back.add(Home); back.add(PlayingKey) }
                 }
-                "screen" -> { back.clear(); back.add(Home); back.add(RemoteKey) }
+                "screen" -> { back.clear(); back.add(Home); back.add(if (r.second == "alert") AlertKey else RemoteKey) }
             }
         }
     }
@@ -133,6 +136,7 @@ fun RemoteApp() {
                     entry<Home> {
                         HomeScreen(
                             onRemote = { back.add(RemoteKey) }, onMore = { back.add(MoreKey) }, onSettings = { back.add(SettingsKey) },
+                            onAlert = { back.add(AlertKey) },
                             onPlay = { s -> Player.play(ctx, s); back.add(PlayingKey) },
                         )
                     }
@@ -140,6 +144,7 @@ fun RemoteApp() {
                     entry<MoreKey> { MoreScreen() }
                     entry<PlayingKey> { PlayingScreen(onRemote = { back.removeAt(back.lastIndex); back.add(RemoteKey) }, onDone = { if (back.lastOrNull() == PlayingKey) back.removeAt(back.lastIndex) }) }
                     entry<SettingsKey> { SettingsScreen() }
+                    entry<AlertKey> { AlertScreen() }
                 },
             )
         }
@@ -153,7 +158,7 @@ fun rememberBuzz(): () -> Unit {
 }
 
 @Composable
-fun HomeScreen(onRemote: () -> Unit, onMore: () -> Unit, onSettings: () -> Unit, onPlay: (Show) -> Unit) {
+fun HomeScreen(onRemote: () -> Unit, onMore: () -> Unit, onSettings: () -> Unit, onPlay: (Show) -> Unit, onAlert: () -> Unit = {}) {
     val ctx = LocalContext.current
     val c by Store.config.collectAsStateWithLifecycle()
     val state = rememberTransformingLazyColumnState()
@@ -191,6 +196,11 @@ fun HomeScreen(onRemote: () -> Unit, onMore: () -> Unit, onSettings: () -> Unit,
             item(key = "more") {
                 Button(onClick = onMore, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.filledTonalButtonColors(),
                     icon = { Icon(painterResource(R.drawable.ic_vol_up), null) }, label = { Text("Volume & more") })
+            }
+            item(key = "alert") {
+                Button(onClick = onAlert, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.filledTonalButtonColors(),
+                    icon = { Icon(painterResource(R.drawable.ic_phone_off), null) }, label = { Text("Phone alert") },
+                    secondaryLabel = { Text(if (PhoneAlert.get(ctx, "on") == "1") "Buzzes if your phone disconnects" else "Off") })
             }
             item(key = "settings") {
                 Button(onClick = onSettings, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(),
@@ -419,6 +429,88 @@ fun SettingsScreen() {
             item(key = "fetch") {
                 Button(onClick = { scope.launch { Store.fetch(ctx) } }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.filledTonalButtonColors(),
                     label = { Text("Copy again") }, secondaryLabel = { Text("Open Remote on the phone first") })
+            }
+        }
+    }
+}
+
+/**
+ * Phone alert settings: tap a setting to go to its next choice (the buzz ones play so you can feel
+ * them), plus whether the phone is connected now, a Try it button, and what happened recently.
+ */
+@Composable
+fun AlertScreen() {
+    val ctx = LocalContext.current
+    val v by PhoneAlert.version.collectAsStateWithLifecycle()
+    val state = rememberTransformingLazyColumnState()
+    var canMessage by remember { mutableStateOf(androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) }
+    val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { canMessage = it }
+    var phone by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) }
+    var checked by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { PhoneAlert.ask(ctx) }
+        phone = r; checked = true
+        r?.let { PhoneAlert.changed(ctx, it.first, it.second, alert = false) }
+    }
+    val on = PhoneAlert.get(ctx, "on") == "1"
+    ScreenScaffold(scrollState = state) { pad ->
+        TransformingLazyColumn(state = state, contentPadding = pad) {
+            item(key = "h") { ListHeader { Text("Phone alert") } }
+            item(key = "status") {
+                @Suppress("UNUSED_EXPRESSION") v
+                val p = phone
+                val text = when {
+                    !checked -> "Checking your phone…"
+                    p == null -> "Couldn't check right now"
+                    p.first -> "Your phone is connected"
+                    p.second -> "Phone reachable over WiFi only"
+                    else -> "Phone not connected. If it's next to you, update Remote on the phone (3.1) and open it once."
+                }
+                Text(text, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
+                    color = if (p?.first == true) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp))
+            }
+            items(PhoneAlert.CHOICES, key = { it.key }) { c ->
+                @Suppress("UNUSED_EXPRESSION") v
+                if (c.key != "on" && !on) return@items
+                if (c.key == "remindMax" && PhoneAlert.get(ctx, "remind") == "0") return@items
+                Button(
+                    onClick = {
+                        val now = PhoneAlert.next(ctx, c)
+                        if (c.key == "pattern" || c.key == "strength" || c.key == "repeat")
+                            PhoneAlert.buzz(ctx, PhoneAlert.get(ctx, "pattern"), PhoneAlert.get(ctx, "repeat").toInt())
+                        if (c.key == "on" && now == "1" && !canMessage && android.os.Build.VERSION.SDK_INT >= 33) ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = if (c.key == "on" && on) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
+                    label = { Text(c.label, maxLines = 2) },
+                    secondaryLabel = { Text(PhoneAlert.words(ctx, c), maxLines = 2) },
+                )
+            }
+            if (on) item(key = "try") {
+                Button(onClick = { PhoneAlert.buzz(ctx, PhoneAlert.get(ctx, "pattern"), PhoneAlert.get(ctx, "repeat").toInt()) },
+                    modifier = Modifier.fillMaxWidth(), icon = { Icon(painterResource(R.drawable.ic_play), null) },
+                    label = { Text("Try the buzz") })
+            }
+            if (on && !canMessage && android.os.Build.VERSION.SDK_INT >= 33) item(key = "perm") {
+                Button(onClick = { ask.launch(android.Manifest.permission.POST_NOTIFICATIONS) }, modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.filledTonalButtonColors(), label = { Text("Allow the message") },
+                    secondaryLabel = { Text("The buzz works either way") })
+            }
+            if (on) item(key = "quiet") {
+                @Suppress("UNUSED_EXPRESSION") v
+                val why = PhoneAlert.quietReason(ctx)
+                if (why != null) Text("Quiet right now: $why", style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(6.dp))
+            }
+            item(key = "hr") { ListHeader { Text("Recent") } }
+            val recent = PhoneAlert.recent(ctx)
+            if (recent.isEmpty()) item(key = "none") {
+                Text("Nothing yet", style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            }
+            items(recent.take(10), key = { "r" + it.first }) { (at, what) ->
+                Text("${PhoneAlert.time(at)}  $what", style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp))
             }
         }
     }

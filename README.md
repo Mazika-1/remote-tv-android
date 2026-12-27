@@ -62,6 +62,12 @@ they change or the phone app opens.
 - **The tile:** your show (pick it in the watch app's Settings; "Shows on tile: 2" for two)
   that plays with one tap, Mute and OK buttons that work right from the tile, and a Remote
   button for everything else. Stop during Play opens the remote.
+- **Phone alert:** a buzz of its own when your phone disconnects (left behind, out of range,
+  turned off). Lots of settings: buzz pattern and strength, repeats, wait a few seconds first
+  (ignores blips), whether "only on WiFi" counts as gone, reminders, a soft buzz when it's
+  back, quiet in Do Not Disturb, while charging or in quiet hours, and a Recent list. It costs
+  almost no battery: the watch wakes the app only when the phone connection changes (the phone
+  app 3.1+ announces itself as "remote_phone" for this).
 - **Installing:** on the watch, turn on Developer options and Wireless debugging, then
   `adb install Watch-Remote-vX.apk` (on Hany's computer: double-click "Install watch remote"
   in Documents\Remote TV).

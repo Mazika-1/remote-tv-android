@@ -200,4 +200,71 @@ class WatchTest {
         assertEquals(listOf("key:mute_toggle"), log)
         assertEquals("Mute sent", note)
     }
+
+    // ---- Phone alert
+    private fun vib() = shadowOf(ctx.getSystemService(android.os.VibratorManager::class.java).defaultVibrator)
+    private fun notes() = shadowOf(ctx.getSystemService(android.app.NotificationManager::class.java)).allNotifications
+    private fun dnd(f: Int) {
+        val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
+        shadowOf(nm).setNotificationPolicyAccessGranted(true); nm.setInterruptionFilter(f)
+    }
+    private fun freshAlert() {
+        ctx.getSharedPreferences("phone_alert", Context.MODE_PRIVATE).edit().clear().commit()
+        PhoneAlert.set(ctx, "wait", "0")
+        dnd(android.app.NotificationManager.INTERRUPTION_FILTER_ALL)
+        shadowOf(ctx as android.app.Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        PhoneAlert.changed(ctx, nearby = true, reachable = true, alert = false)   // phone connected to start with
+    }
+
+    @Test fun alertBuzzesAndShowsWhenPhoneGoes() {
+        freshAlert()
+        PhoneAlert.changed(ctx, nearby = false, reachable = false)
+        assertTrue("buzzed", vib().isVibrating)
+        assertEquals(false, PhoneAlert.connected(ctx))
+        assertEquals("Phone disconnected", notes().single().extras.getString("android.title"))
+        // back: message cleared, logged
+        PhoneAlert.changed(ctx, nearby = true, reachable = true)
+        assertEquals(true, PhoneAlert.connected(ctx))
+        assertTrue(notes().isEmpty())
+        println("RECENT: " + PhoneAlert.recent(ctx))
+        assertTrue(PhoneAlert.recent(ctx).first().second.startsWith("Phone back"))
+    }
+
+    @Test fun alertWifiOnlyCountsAsGoneByDefault() {
+        freshAlert()
+        PhoneAlert.changed(ctx, nearby = false, reachable = true)   // only over WiFi now
+        assertEquals(false, PhoneAlert.connected(ctx))
+    }
+
+    @Test fun alertNotConnectedAtAllSetting() {
+        freshAlert()
+        PhoneAlert.set(ctx, "away", "all")
+        PhoneAlert.changed(ctx, nearby = false, reachable = true)
+        assertEquals("still connected over WiFi", true, PhoneAlert.connected(ctx))
+        assertTrue(notes().isEmpty())
+    }
+
+    @Test fun alertQuietInDoNotDisturb() {
+        freshAlert()
+        dnd(android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+        PhoneAlert.changed(ctx, nearby = false, reachable = false)
+        assertEquals(false, PhoneAlert.connected(ctx))
+        assertTrue("no buzz in DND", !vib().isVibrating)
+        assertTrue(notes().isEmpty())
+    }
+
+    @Test fun alertIgnoresBlips() {
+        freshAlert()
+        PhoneAlert.set(ctx, "wait", "5")
+        val start = System.currentTimeMillis()
+        PhoneAlert.changed(ctx, nearby = false, reachable = false, recheck = { true to true })   // back by the time it looks again
+        assertTrue(System.currentTimeMillis() - start >= 5000)
+        assertEquals(true, PhoneAlert.connected(ctx))
+        assertTrue(notes().isEmpty())
+    }
+
+    @Test fun alertScreen() {
+        freshAlert()
+        round { AlertScreen() }; shot("w7-phone-alert")
+    }
 }

@@ -164,8 +164,16 @@ object Store {
     } catch (e: Exception) { 0xFF6B7280L }
 }
 
-/** Receives the phone app's copy of your TVs and shows, even when the watch app isn't open. */
+/**
+ * Receives the phone app's copy of your TVs and shows, even when the watch app isn't open,
+ * and hears when the phone connects or disconnects (for Phone alert).
+ */
 class ConfigListener : WearableListenerService() {
+    override fun onCapabilityChanged(info: com.google.android.gms.wearable.CapabilityInfo) {
+        if (info.name != PhoneAlert.CAPABILITY) return
+        PhoneAlert.changed(this, info.nodes.any { it.isNearby }, info.nodes.isNotEmpty(), recheck = { PhoneAlert.ask(this) })
+    }
+
     override fun onDataChanged(events: DataEventBuffer) {
         for (e in events) {
             val item = e.dataItem
