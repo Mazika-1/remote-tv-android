@@ -114,7 +114,7 @@ object PhoneAlert {
             if (on(ctx) && !quiet(ctx)) {
                 // the message first, then the buzz a moment later: a message arriving on the watch
                 // stops a buzz that's already going (that's why only the "back" buzz was felt before)
-                if (get(ctx, "message") != "0") { notify(ctx, "Phone disconnected", "Since " + time(now) + ". Did you leave it behind?", popup = get(ctx, "message") == "popup"); Thread.sleep(900) }
+                if (get(ctx, "message") != "0") { notify(ctx, "Phone disconnected", "Since " + time(now) + ". Did you leave it behind?", popup = get(ctx, "message") == "popup", sticky = true); Thread.sleep(900) }
                 buzz(ctx, get(ctx, "pattern"), get(ctx, "repeat").toInt())
             }
             scheduleReminder(ctx)
@@ -143,7 +143,7 @@ object PhoneAlert {
         val n = p.getInt("reminded", 0) + 1
         p.edit().putInt("reminded", n).apply()
         if (on(ctx) && !quiet(ctx)) {
-            if (get(ctx, "message") != "0") { notify(ctx, "Phone still disconnected", "Since " + time(p.getLong("lostAt", 0)), popup = get(ctx, "message") == "popup"); Thread.sleep(900) }
+            if (get(ctx, "message") != "0") { notify(ctx, "Phone still disconnected", "Since " + time(p.getLong("lostAt", 0)), popup = get(ctx, "message") == "popup", sticky = true); Thread.sleep(900) }
             buzz(ctx, get(ctx, "pattern"), 1)
         }
         log(ctx, "Reminder $n")
@@ -151,6 +151,39 @@ object PhoneAlert {
     }
 
     private fun on(ctx: Context) = get(ctx, "on") == "1"
+
+    /** the last time a Bluetooth link to the phone came up (a link coming back means it was only a blip) */
+    fun markUp(ctx: Context) { prefs(ctx).edit().putLong("lastUp", System.currentTimeMillis()).commit() }
+
+    /**
+     * A Bluetooth link to the phone just went down: is the phone really gone?
+     *
+     * Before, it asked Google's watch connection once, 3 seconds later. That connection is slow to
+     * notice (it often still said "nearby" for 30 seconds or more), so real disconnects were missed.
+     * Now it keeps checking every 2 seconds:
+     *  - a Bluetooth link comes back up: just a blip, nothing happens
+     *  - the watch connection agrees it's gone (after the "Wait first" time): alert
+     *  - no Bluetooth link to the phone for 15 seconds more than "Wait first", even if the watch
+     *    connection still claims it's near: alert anyway (Bluetooth is the surer sign)
+     */
+    fun decide(ctx: Context, downAt: Long) {
+        val strict = get(ctx, "away") == "near"
+        val wait = TimeUnit.SECONDS.toMillis(get(ctx, "wait").toLong())
+        val giveUp = wait + TimeUnit.SECONDS.toMillis(15)
+        while (true) {
+            Thread.sleep(2000)
+            val gone = System.currentTimeMillis() - downAt
+            if (prefs(ctx).getLong("lastUp", 0) > downAt) { if (connected(ctx) == false) changed(ctx, true, true) else log(ctx, "Blip (Bluetooth back)"); return }
+            val q = ask(ctx)
+            val sure = q != null && !(if (strict) q.first else q.second)
+            if (gone >= wait && sure) { changed(ctx, nearby = q!!.first, reachable = q.second); return }
+            // Bluetooth says gone for long enough: trust it (only when no other link to the phone is still up)
+            if (strict && gone >= giveUp && !linkUp(ctx)) { log(ctx, "No Bluetooth for ${gone / 1000}s"); changed(ctx, nearby = false, reachable = q?.second ?: false); return }
+            // (the system gives this about a minute in the background, so stop checking at 50 seconds;
+            // if the watch connection notices later, that still sets off the alert on its own)
+            if (gone >= maxOf(giveUp + 6000, 30000) || gone >= 50000) { log(ctx, "Still linked some way, no alert"); return }
+        }
+    }
 
     // ---------------------------------------------------------------- Bluetooth links to the phone
     /** a device the watch is paired with that's a phone (or unlabeled, as the phone's LE link can be) */
@@ -238,7 +271,7 @@ object PhoneAlert {
     }
 
     // ---------------------------------------------------------------- message
-    private fun notify(ctx: Context, title: String, text: String, popup: Boolean = false) {
+    private fun notify(ctx: Context, title: String, text: String, popup: Boolean = false, sticky: Boolean = false) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(NotificationChannel(CHANNEL, "Phone alert", NotificationManager.IMPORTANCE_HIGH).apply {
@@ -246,22 +279,41 @@ object PhoneAlert {
                 description = "When your phone disconnects or comes back"
             })
         }
-        val open = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java).putExtra("screen", "alert"),
+        // tapping it (or the icon it puts on the watch face) opens the pop-up
+        val pop = PendingIntent.getActivity(ctx, 2, Intent(ctx, AlertActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val open = if (sticky) pop else PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java).putExtra("screen", "alert"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_phone_off).setContentTitle(title).setContentText(text)
             .setCategory(NotificationCompat.CATEGORY_REMINDER).setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(false).setSilent(true)
+            .setContentIntent(open).setAutoCancel(!sticky).setOngoing(sticky).setOnlyAlertOnce(false).setSilent(true)
+        if (sticky) prefs(ctx).edit().putBoolean("acked", false).apply()
         if (popup) {
             // the pop-up: a full screen that turns the screen on and stays until you tap OK
-            val full = PendingIntent.getActivity(ctx, 2, Intent(ctx, AlertActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            n.setFullScreenIntent(full, true).setCategory(NotificationCompat.CATEGORY_ALARM)
+            n.setFullScreenIntent(pop, true).setCategory(NotificationCompat.CATEGORY_ALARM)
             // if the app is open already, show it right away too
             try { if (AlertActivity.appVisible) ctx.startActivity(Intent(ctx, AlertActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) {}
         }
+        if (sticky) {
+            // An "ongoing activity": the message stays (it can't be swiped away by accident), and the
+            // watch shows a phone icon on the watch face and in recent apps until you tap OK or the
+            // phone comes back. Tapping the icon brings the pop-up back.
+            try {
+                androidx.wear.ongoing.OngoingActivity.Builder(ctx, NOTE_ID, n)
+                    .setStaticIcon(R.drawable.ic_phone_off)
+                    .setTouchIntent(pop)
+                    .setCategory(NotificationCompat.CATEGORY_ALARM)
+                    .setStatus(androidx.wear.ongoing.Status.Builder().addTemplate(text).build())
+                    .build().apply(ctx)
+            } catch (e: Throwable) {}
+        }
         try { nm.notify(NOTE_ID, n.build()) } catch (e: SecurityException) { /* messages not allowed: the buzz still happens */ }
     }
+    /** you tapped OK: the message and the watch-face icon go away (the phone is still gone, reminders still come) */
+    fun ack(ctx: Context) { prefs(ctx).edit().putBoolean("acked", true).apply(); clear(ctx); bump() }
+    /** the phone is gone and you haven't tapped OK on the pop-up yet */
+    fun unseen(ctx: Context) = connected(ctx) == false && !prefs(ctx).getBoolean("acked", true) && get(ctx, "message") == "popup"
     private fun clear(ctx: Context) = ctx.getSystemService(NotificationManager::class.java).cancel(NOTE_ID)
 
     // ---------------------------------------------------------------- reminders
@@ -310,20 +362,14 @@ class BtReceiver : BroadcastReceiver() {
         if (!PhoneAlert.isPhone(ctx, dev)) return
         val up = intent.action == android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED
         val link = dev.address + "/" + intent.getIntExtra("android.bluetooth.device.extra.TRANSPORT", -1)
-        val anyUp = PhoneAlert.link(ctx, link, up)
+        PhoneAlert.link(ctx, link, up)
+        if (up) PhoneAlert.markUp(ctx)
         PhoneAlert.log(ctx, "Bluetooth link ${if (up) "up" else "down"}")
         val r = goAsync()
         Thread {
             try {
                 if (up) PhoneAlert.changed(ctx, nearby = true, reachable = true)
-                else {
-                    // A phone can have more than one link; give the watch a moment, then ask its own
-                    // connection whether the phone is really gone (the wait setting adds to this).
-                    Thread.sleep(3000)
-                    val now = PhoneAlert.ask(ctx) ?: (anyUp to anyUp)
-                    PhoneAlert.changed(ctx, nearby = now.first, reachable = now.second,
-                        recheck = { PhoneAlert.ask(ctx) ?: PhoneAlert.linkUp(ctx).let { it to it } })
-                }
+                else PhoneAlert.decide(ctx, downAt = System.currentTimeMillis())
             } finally { r.finish() }
         }.start()
     }

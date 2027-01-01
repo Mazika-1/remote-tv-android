@@ -15,8 +15,8 @@ android {
         applicationId = "dev.mazzen.remote"
         minSdk = 30
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 8
+        versionName = "1.7"
     }
     // the phone app's fixed debug key (committed on purpose, see app/build.gradle)
     signingConfigs {
@@ -63,6 +63,8 @@ dependencies {
     implementation("androidx.navigation3:navigation3-ui:1.2.2")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.wear.tiles:tiles:1.6.2")
+    implementation("androidx.wear:wear:1.3.0")            // Phone alert pop-up stays on in dim (always-on) mode
+    implementation("androidx.wear:wear-ongoing:1.1.0")    // Phone alert: pinned message + icon on the watch face
     implementation("androidx.wear.protolayout:protolayout-material3:1.4.2")
     implementation("androidx.wear.watchface:watchface-complications-data-source-ktx:1.3.0")   // "Phone" on the watch face
     implementation("com.google.android.gms:play-services-wearable:19.0.0")

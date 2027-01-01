@@ -87,7 +87,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handle(intent) }
-    override fun onStart() { super.onStart(); Net.hold(this); AlertActivity.appVisible = true }      // WiFi on while the remote is open
+    override fun onStart() {
+        super.onStart(); Net.hold(this); AlertActivity.appVisible = true
+        // the phone went missing and you never saw the pop-up: show it now
+        if (PhoneAlert.unseen(this)) try { startActivity(Intent(this, AlertActivity::class.java)) } catch (e: Exception) {}
+    }      // WiFi on while the remote is open
     override fun onStop() { super.onStop(); Net.letGo(this); AlertActivity.appVisible = false }
 
     private fun handle(i: Intent?) {
